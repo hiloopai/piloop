@@ -18,7 +18,7 @@ from math import sqrt
 from statistics import fmean, stdev
 from typing import assert_never
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, and_, func, select
 from sqlalchemy.orm import Session
 
 from piloop.config import CampaignConfig
@@ -191,8 +191,8 @@ class Standing:
     parent: CandidateId | None = None
     """Its parent."""
     previous: CandidateId | None = None
-    """When it is the best: the best that it replaced in the fold (``Fold.replaced``), on its track and under the same
-    evaluator. None for the baseline and for a candidate that is not the best."""
+    """When its scoring made it the best: the best that it replaced then (``best_before``), on its track and under the
+    same evaluator. None otherwise, and when the caller does not say."""
     vs_previous: float | None = None
     """The gain over ``previous``."""
     previous_within: bool | None = None
@@ -269,8 +269,6 @@ class Fold:
     """The step where the fold stops: the rule has not answered it. None when the fold reached the end."""
     error: str | None = None
     """Why the rule could not answer ``waiting`` (``Answer.UNANSWERED``), or None while nobody asked it yet."""
-    replaced: dict[CandidateId, CandidateId] = field(default_factory=dict)
-    """Each candidate that the rule kept on the way, with the best that it replaced then."""
 
 
 @dataclass(frozen=True)
@@ -289,10 +287,20 @@ class Pool:
     """The rule's stored answers under ``evaluator``, by candidate and key (``Judgement``)."""
 
     @classmethod
-    def of(cls, s: Session, campaign: Campaign, track: Track, evaluator_id: EvaluatorId | None = None) -> Pool:
+    def of(
+        cls,
+        s: Session,
+        campaign: Campaign,
+        track: Track,
+        evaluator_id: EvaluatorId | None = None,
+        *,
+        as_of: tuple[CandidateId, MeasurementId | None] | None = None,
+    ) -> Pool:
         """Return the pool of ``track``, under ``evaluator_id``, by default the campaign's current evaluator.
 
-        It reads columns, not rows: a campaign can have thousands of candidates.
+        With ``as_of``, a candidate and a measurement id, it reads that candidate's measurements up to that id only, or
+        none of them with None: the pool as it stood before the candidate's later measurements, every other candidate
+        as it stands now. It reads columns, not rows: a campaign can have thousands of candidates.
         """
         cfg = campaign.config
         ev = campaign.evaluator_id if evaluator_id is None else evaluator_id
@@ -305,7 +313,8 @@ class Pool:
             )
         ).all()
         ours = select(Candidate.id).where(Candidate.campaign_id == campaign.id)
-        visible, split = _statuses(s, ours, ev), _statuses(s, ours, hidden.id) if hidden is not None else {}
+        visible = _statuses(s, ours, ev, as_of)
+        split = _statuses(s, ours, hidden.id, as_of) if hidden is not None else {}
         name, none = cfg.all_tracks[0].primary.name, (Status(), ())
         entries = {
             c: Entry(
@@ -444,25 +453,24 @@ class Pool:
         """
         best: CandidateId | None = self.baseline
         refused: dict[CandidateId, str] = {}
-        replaced: dict[CandidateId, CandidateId] = {}
         for c in self.ready():
             if not self._asked(c, best):
                 continue
             assert best is not None  # a ready candidate's campaign has a baseline
             step = Step(c, best, self.key(c, best))
             if (found := self.answers.get((c, step.key))) is None:
-                return Fold(best, refused, step, replaced=replaced)
+                return Fold(best, refused, step)
             answer, reason = found
             match answer:
                 case Answer.KEEP:
-                    best, replaced[c] = c, best
+                    best = c
                 case Answer.REFUSE:
                     refused[c] = reason or 'refused'
                 case Answer.UNANSWERED:
-                    return Fold(best, refused, step, reason or 'no error', replaced)
+                    return Fold(best, refused, step, reason or 'no error')
                 case never:
                     assert_never(never)
-        return Fold(best, refused, replaced=replaced)
+        return Fold(best, refused)
 
     def _asked(self, c: CandidateId, best: CandidateId | None) -> bool:
         """Whether the rule decides if ``c``, which has a mean, may replace ``best``.
@@ -582,10 +590,14 @@ class Pool:
             return None
         return self.primary.direction.gain(mine, theirs)
 
-    def standing(self, c: CandidateId) -> Standing:
-        """Where ``c`` stands. ``c`` must be in the pool."""
+    def standing(self, c: CandidateId, replaced: CandidateId | None = None) -> Standing:
+        """Where ``c`` stands. ``c`` must be in the pool.
+
+        ``replaced`` is the best before ``c`` was scored (``best_before``): when ``c`` is the best now and was not, its
+        gain over it is ``vs_previous``.
+        """
         entry, best, ranked = self.entries[c], self.best(), self.ranked
-        previous = self.fold.replaced.get(c) if c == best else None
+        previous = replaced if c == best and replaced != c else None
         line, sigma = self.line_best(c), self.sigma()
         line = None if line in (best, entry.parent, previous) else line  # another delta gives its gain
         deltas = {'vs_parent': entry.parent, 'vs_line': line, 'vs_best': best}
@@ -646,11 +658,15 @@ type _Read = tuple[MeasurementId, Reading, str]
 
 
 def _statuses(
-    s: Session, ours: Select[CandidateId], evaluator_id: EvaluatorId | None
+    s: Session,
+    ours: Select[CandidateId],
+    evaluator_id: EvaluatorId | None,
+    as_of: tuple[CandidateId, MeasurementId | None] | None = None,
 ) -> dict[CandidateId, tuple[Status, tuple[_Read, ...]]]:
     """The ``Status`` under ``evaluator_id`` of each candidate of ``ours`` that it measured or that a cancel holds.
 
-    With it, the id and the reading of each of its measurements, oldest first.
+    With it, the id and the reading of each of its measurements, oldest first. ``as_of`` leaves out one candidate's
+    measurements after an id (``Pool.of``).
     """
     rows: dict[CandidateId, list[tuple[dict[str, float], str | None, RungName | None, str | None]]] = {}
     reads: dict[CandidateId, list[_Read]] = {}
@@ -667,6 +683,10 @@ def _statuses(
         .where(Measurement.candidate_id.in_(ours), Measurement.evaluator_id == evaluator_id)
         .order_by(Measurement.id)
     )
+    if as_of is not None:
+        candidate, upto = as_of
+        later = Measurement.candidate_id == candidate
+        evaluated = evaluated.where(~(later if upto is None else and_(later, Measurement.id > upto)))
     for c, i, values, error, rung, stopped, units in s.execute(evaluated):
         rows.setdefault(c, []).append((values, error, rung, stopped))
         said = json.dumps([i, values, rung, str(units) if units is not None else None], sort_keys=True)
@@ -699,6 +719,30 @@ def best_of(s: Session, campaign: Campaign, track: Track | None = None) -> Candi
     if before is not None and pool.mean(before.id) is None:
         return before
     return s.get_one(Candidate, found) if found is not None else None
+
+
+def last_measured(s: Session, c: CandidateId) -> MeasurementId | None:
+    """The id of the newest measurement of ``c``, under any evaluator, or None: where a scoring of it starts."""
+    return s.scalar(select(func.max(Measurement.id)).where(Measurement.candidate_id == c))
+
+
+def best_before(
+    s: Session, campaign: Campaign, pool: Pool, c: CandidateId, upto: MeasurementId | None
+) -> CandidateId | None:
+    """The best of ``pool``'s track before the measurements of ``c`` after ``upto`` (``last_measured``), or None.
+
+    It is the pool under ``pool``'s evaluator with those measurements left out, and every other candidate as it stands
+    now: the best that a scoring of ``c`` replaced, when ``c`` is the best after it. On the first track, the best
+    carried over an evaluator change stands in for the baseline, as in ``best_of``: a measurement of the carried best
+    under the new evaluator replaces nothing.
+    """
+    before = Pool.of(s, campaign, pool.track, pool.evaluator, as_of=(c, upto))
+    found = before.best()
+    if found is not None and found == before.baseline and pool.track.name == campaign.config.all_tracks[0].name:
+        old = carried(s, campaign)
+        if old is not None and before.mean(old.id) is None:
+            return old.id
+    return found
 
 
 def branching(s: Session, campaign: Campaign, k: int = 3) -> list[str]:

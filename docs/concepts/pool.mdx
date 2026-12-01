@@ -85,8 +85,9 @@ The message gives the score, the rank among the candidates that may be best, and
 ```
 
 - `vs parent`, `vs your line's best` and `vs best` are the gains. A positive gain is better.
-- A new best also gets `vs previous best`: its gain over the best that it replaced, when that is not its parent.
-  The new bests of `piloop history` show it as `previous best`.
+- A new best also gets `vs previous best`: its gain over the best just before this score, when that is not its
+  parent. A remeasure that makes an older candidate the best again names the best that it displaced. The new bests
+  of `piloop history` show this gain as `previous best`, as it was when scored, under the current evaluator only.
 - `(within noise)` marks a gain within 2 σ. `(noise unknown)` marks a gain over the previous best when no repeated
   evaluation shows σ, as with `noise_runs = 1`.
 - `it may not be best: …` gives the best rule's reason.

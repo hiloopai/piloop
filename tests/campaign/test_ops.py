@@ -786,9 +786,6 @@ def test_a_reference_measured_by_hand_enters_the_pool_and_may_be_the_best(me: Da
         ), 'before the best rule answers'
         judged(me, campaign.id)
         pool = Pool.of(s, s.get_one(Campaign, 1), s.get_one(Campaign, 1).config.all_tracks[0])
-        assert pool.standing(composed).told() == (
-            'score 2 over 1 eval: the best of the score track now, rank 1 of 2;'
-            ' vs previous best candidate#1 +1 (noise unknown)'
-        ), 'no parent: the gain over the baseline that it replaced'
+        assert pool.standing(composed).told() == 'score 2 over 1 eval: the best of the score track now, rank 1 of 2'
         best = best_of(s, s.get_one(Campaign, 1))
         assert best is not None and (best.id, best.origin) == (composed, Origin.REFERENCE)

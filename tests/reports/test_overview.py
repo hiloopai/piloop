@@ -21,7 +21,7 @@ from piloop.plugins.campaign_type.kit.evaluation.ids import RungName
 from piloop.plugins.campaign_type.kit.evaluation.tables import Measurement
 from piloop.plugins.campaign_type.kit.pool.best_rule.contract import Keep, Refuse, Unanswered
 from piloop.plugins.campaign_type.kit.pool.judging import case_of, waiting
-from piloop.plugins.campaign_type.kit.pool.pool import Pool, track_of
+from piloop.plugins.campaign_type.kit.pool.pool import Pool, best_before, track_of
 from piloop.plugins.campaign_type.kit.pool.scored import record_scored
 from piloop.plugins.campaign_type.kit.pool.tables import Answer, Judgement
 from piloop.plugins.campaign_type.kit.runs.ids import IMPLEMENTER, RUN, RunId, RunStatus
@@ -158,9 +158,13 @@ def judge_in(s: Session, campaign: Campaign) -> None:
 
 
 def score_at(s: Session, campaign: Campaign, c: Candidate, when: float) -> None:
-    """Record where ``c`` stands, as the daemon does once it scored it, at minute ``when``: the best rule first."""
+    """Record where ``c`` stands, as the daemon does once it scored it, at minute ``when``: the best rule first.
+
+    Its measurements are new: the best before them is the best without it (``best_before``).
+    """
     judge_in(s, campaign)
-    record_scored(s, Pool.of(s, campaign, track_of(campaign.config, c)), c.id)
+    pool = Pool.of(s, campaign, track_of(campaign.config, c))
+    record_scored(s, pool, c.id, best_before(s, campaign, pool, c.id, None) if pool.best() == c.id else None)
     s.flush()
     s.scalars(select(Event).order_by(Event.id.desc()).limit(1)).one().at = at(when)
 

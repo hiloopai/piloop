@@ -41,7 +41,7 @@ Every scored candidate stays in the campaign's pool. The daemon scores it, and d
   `bytes 2720458 over 1 eval: the best of the bytes track now, rank 1 of 3; vs parent +968317`. A delta that the noise
   can explain says `(within noise)`. A new best whose parent was not the best also says `vs previous best`, with
   `(noise unknown)` when no repeated evaluation shows the noise. The event's `previous_best`, `previous_delta` and
-  `previous_within` hold it, and the new bests of `piloop history` show it.
+  `previous_within` hold it, with the `evaluator` it compares under, and the new bests of `piloop history` show it.
 
 A candidate's **line** is its chain of parents. A run starts from the best, unless its worker chose another base with
 `piloop idea claim <id> --base <candidate>`. The trajectory of `piloop status` lists the other lines worth branching

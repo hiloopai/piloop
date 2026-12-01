@@ -197,8 +197,7 @@ def test_a_rule_that_asks_every_candidate_is_asked_on_a_tie_and_a_loss_and_can_k
     found = judged(replace(pool(*entries, cfg=sizes), rule=Smaller()))
     assert found.best() == C(3)
     assert found.fold.refused == {C(4): 'size 60 vs 50', C(5): 'size 80 vs 50'}
-    assert found.fold.replaced == {C(2): C(1), C(3): C(2)}, 'each keep, with the best that it replaced'
-    assert found.standing(C(3)).vs_previous == -1, (
+    assert found.standing(C(3), replaced=C(2)).vs_previous == -1, (
         'a rule that keeps a lower score: a loss against the best it replaced'
     )
     assert found.standing(C(4)).refused == 'size 60 vs 50', 'its worker hears the reason'

@@ -5,7 +5,8 @@ The history has four parts:
 - The ideas: who proposed each one, its outcome, and its links to other ideas. Their hypotheses and the
   implementers' notes on them are a query away (``ideas_fts``, ``comments``), so the table leaves them out.
 - The new bests: the baseline, then each candidate that became the best when it was scored, with its gain over its
-  parent, its gain over the best that it replaced when it was scored and whether that is within the noise, its idea,
+  parent, its gain over the best just before it when it was scored and whether that is within the noise (under the
+  current evaluator only), its idea,
   its commit, and the tokens that the session that made it used. An agent can run ``git show`` on the commit.
 - The starting points: imported references that a run can start from.
 - The latest notes, newest first, by id, author, target and first line.
@@ -145,10 +146,8 @@ def renderables(
     total = count(s, select(Idea).where(Idea.campaign_id == campaign.id))
     evaluator_id = campaign.evaluator_id
     first = baseline(s, campaign)
-    found = new_bests(s, campaign)
-    bests = [s.get_one(Candidate, e.target_id) for e, _ in found]
-    when = {CandidateId(e.target_id): scored for e, scored in found}
-    every = [*([first] if first is not None else []), *bests]
+    bests = [(s.get_one(Candidate, e.target_id), scored) for e, scored in new_bests(s, campaign)]
+    every: list[tuple[Candidate, CandidateScored | None]] = [*([(first, None)] if first is not None else []), *bests]
     kept = every if newest_bests is None else every[len(every) - newest_bests :]
     older = chosen or (f'; {total - len(ideas)} older omitted' if total > len(ideas) else '')
     track_column = ['track'] if cfg.multitrack else []
@@ -195,7 +194,7 @@ def renderables(
         ],
         table_box,
     )
-    for c in kept:
+    for c, scored in kept:
         tokens = session_tokens(s, c)
         track = track_of(cfg, c)
         lineage.add_row(
@@ -204,7 +203,7 @@ def renderables(
             *([track.name] if cfg.multitrack else []),
             *(_value(c, t.primary, evaluator_id) for t in tracks),
             _delta(c, track.primary, evaluator_id),
-            _previous(when.get(c.id)),
+            _previous(scored, evaluator_id),
             f'idea#{c.idea.id} ({c.idea.created_by})' if c.idea is not None else NONE,
             c.revision[:SHORT_REVISION],
             human(tokens) if tokens is not None else NONE,
@@ -278,13 +277,16 @@ def _delta(c: Candidate, primary: Metric, evaluator_id: EvaluatorId | None) -> s
     return NONE if value is None or base is None else f'{value - base:+g}'
 
 
-def _previous(scored: CandidateScored | None) -> str:
+def _previous(scored: CandidateScored | None, evaluator_id: EvaluatorId | None) -> str:
     """Format the gain over the best that the candidate replaced when it was scored, and whether it is within the noise.
 
-    ``—`` for the baseline, and for a score that does not say: one from before piloop recorded it, or of a campaign
-    type that does not.
+    The other columns are the current evaluator's, so is this one: ``—`` for a score under another evaluator. ``—``
+    too for the baseline, and for a score that does not say: one from before piloop recorded it, or of a campaign type
+    that does not.
     """
     if scored is None or scored.previous_best is None or scored.previous_delta is None:
+        return NONE
+    if scored.evaluator is None or scored.evaluator != evaluator_id:
         return NONE
     noise = {True: ' (within noise)', False: '', None: ' (noise unknown)'}[scored.previous_within]
     return f'{scored.previous_delta:+g} vs #{scored.previous_best}{noise}'
