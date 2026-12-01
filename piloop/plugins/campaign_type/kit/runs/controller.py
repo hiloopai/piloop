@@ -117,9 +117,11 @@ from piloop.plugins.campaign_type.kit.pool.pool import (
     UNSCORED,
     Pool,
     baseline,
+    best_before,
     branching,
     confirm_runs,
     criterion,
+    last_measured,
     track_of,
 )
 from piloop.plugins.campaign_type.kit.pool.scored import CandidateScored, record_scored
@@ -812,6 +814,7 @@ class RunController:
             evaluator_id = current_evaluator(s, campaign, cfg).id
             s.commit()
             asked, now = remeasure_asked(s, candidate), status(candidate, evaluator_id)
+            upto = last_measured(s, candidate_id)  # what it had before: its worker hears what this scoring changed
             confirming = candidate.id in {c.id for c in firsts(s, campaign)}
             need = now.needs(confirm_runs(s, campaign, evaluator_id))
             repeats = asked[1].repeats if asked is not None else max(need, 1) if confirming else 1
@@ -882,7 +885,7 @@ class RunController:
             return
         self.judge(campaign_id)
         if run_id is not None:
-            self._scored(candidate_id)
+            self._scored(candidate_id, upto)
 
     def measure_once(self, candidate_id: CandidateId) -> Measuring:
         """Evaluate a candidate once with its campaign's current evaluator, up every rung, and confirm nothing.
@@ -950,6 +953,8 @@ class RunController:
         daemon or a cancel records no score, and a cancel stands until someone asks again (``Status.cancelled``).
         """
         tried: set[EvaluatorId] = set()  # a climb that stopped at a rung is a measurement too: one per evaluator
+        with self._db.session() as s:
+            upto = last_measured(s, candidate_id)  # what it had before: its worker hears what this scoring changed
         while True:  # the evaluator now: one that ``piloop init`` made while it was measured measures it again
             with self._db.session() as s:
                 candidate = s.get_one(Candidate, candidate_id)
@@ -979,7 +984,7 @@ class RunController:
         if ended is not Measuring.MEASURED:
             return ended
         self.judge(campaign_id)
-        self._scored(candidate_id)
+        self._scored(candidate_id, upto)
         return Measuring.MEASURED
 
     def _confirm(self, run_id: RunId | None, candidate_id: CandidateId, eval_dir: Path) -> Measuring:
@@ -1070,12 +1075,18 @@ class RunController:
             except Exception as e:  # the thread's last frame: what failed goes into the span, never lost
                 span.error(e)
 
-    def _scored(self, candidate_id: CandidateId) -> None:
-        """Record where a candidate stands now (``CandidateScored``): its run's worker hears it."""
+    def _scored(self, candidate_id: CandidateId, upto: MeasurementId | None) -> None:
+        """Record where a candidate stands now (``CandidateScored``): its run's worker hears it.
+
+        ``upto`` is its newest measurement before this scoring (``last_measured``). When the scoring made it the best,
+        the event names the best that it replaced (``best_before``).
+        """
         with self._db.session() as s:
             candidate = s.get_one(Candidate, candidate_id)
             campaign = s.get_one(Campaign, candidate.campaign_id)
-            record_scored(s, Pool.of(s, campaign, track_of(campaign.config, candidate)), candidate_id)
+            pool = Pool.of(s, campaign, track_of(campaign.config, candidate))
+            replaced = best_before(s, campaign, pool, candidate_id, upto) if pool.best() == candidate_id else None
+            record_scored(s, pool, candidate_id, replaced)
             s.commit()
 
     def _measure(

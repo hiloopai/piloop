@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from piloop.actor import Agent
 from piloop.config import CampaignConfig
-from piloop.db.events import emit
+from piloop.db.events import emit, in_order
 from piloop.db.models import AgentSession, Campaign, Comment, utcnow
 from piloop.db.session import Database
 from piloop.db.triggers import DAEMON_ACTOR
@@ -21,17 +21,19 @@ from piloop.ids import AgentSessionId, CommentKind, Revision, TargetKind, Target
 from piloop.plugins.campaign_type.kit.backlog.ideas import Yield, yields
 from piloop.plugins.campaign_type.kit.backlog.ids import IDEA, IdeaStatus, LinkKind
 from piloop.plugins.campaign_type.kit.backlog.tables import Idea, IdeaLink
-from piloop.plugins.campaign_type.kit.candidates.ids import CANDIDATE, Origin
+from piloop.plugins.campaign_type.kit.candidates.ids import CANDIDATE, CandidateId, Origin
 from piloop.plugins.campaign_type.kit.candidates.tables import Candidate
-from piloop.plugins.campaign_type.kit.evaluation.ids import RungName
+from piloop.plugins.campaign_type.kit.evaluation.ids import EvaluatorId, RungName, TrackName
+from piloop.plugins.campaign_type.kit.evaluation.measure import current_evaluator
 from piloop.plugins.campaign_type.kit.evaluation.submissions import ideas_of, record, waiting
 from piloop.plugins.campaign_type.kit.evaluation.tables import Measurement
-from piloop.plugins.campaign_type.kit.pool.pool import Pool, track_of
+from piloop.plugins.campaign_type.kit.pool.pool import Pool, best_before, last_measured, track_of
 from piloop.plugins.campaign_type.kit.pool.scored import CandidateScored, record_scored
 from piloop.plugins.campaign_type.kit.runs.ids import IMPLEMENTER, RUN, RunEnd, RunStatus
 from piloop.plugins.campaign_type.kit.runs.tables import Run, RunClaim, Submission, working_on
 from piloop.plugins.campaign_type.optimization.history import (
     FIRST_LINE_CHARS,
+    _previous,
     campaign_notes,
     comment_line,
     history,
@@ -92,8 +94,6 @@ def scored(
     s.flush()
     usage = None if tokens is None else spent(tokens, 3)
     s.add(AgentSession(kind=IMPLEMENTER, campaign_id=row.campaign_id, subject=TargetRef(RUN, run.id), usage=usage))
-    evaluator_id = row.campaign.evaluator_id
-    assert evaluator_id is not None
     parent = base
     for n, (metrics, error) in enumerate(outcomes):
         c = Candidate(
@@ -107,11 +107,19 @@ def scored(
         )
         s.add(c)
         s.flush()
-        s.add(Measurement(candidate_id=c.id, evaluator_id=evaluator_id, metrics=metrics, error=error))
-        judge_in(s, row.campaign)
-        record_scored(s, Pool.of(s, row.campaign, track_of(row.campaign.config, c)), c.id)
+        measured(s, c, metrics, error)
         parent = c.id
     return c
+
+
+def measured(s: Session, c: Candidate, metrics: dict[str, float], error: str | None = None) -> None:
+    """Add a measurement of ``c`` under its campaign's evaluator, then judge and score it as the daemon does."""
+    campaign, upto = s.get_one(Campaign, c.campaign_id), last_measured(s, c.id)
+    s.add(Measurement(candidate_id=c.id, evaluator_id=campaign.evaluator_id, metrics=metrics, error=error))
+    judge_in(s, campaign)
+    pool = Pool.of(s, campaign, track_of(campaign.config, c))
+    replaced = best_before(s, campaign, pool, c.id, upto) if pool.best() == c.id else None
+    record_scored(s, pool, c.id, replaced)
 
 
 def comment(s: Session, kind: TargetKind, target: int, body: str, author: str = 'implementer#1') -> None:
@@ -189,8 +197,9 @@ def test_history_lists_every_idea_with_its_outcome_the_lineage_and_the_findings(
         '| 7 | open | t | after idea#1, idea#4 | 2 | fewer but longer lines | — |',
         '| 8 | open | t | — | 2 | no lines at all | — |',
         '### History: new bests',
-        '| #2 | #1 | 3 | +2 | idea#1 (research#9) | 1100000 | 234k | more lines commit |',
-        '| #6 | #5 | 4 | — | idea#4 (t) | 4410000 | — | two commits commit |',
+        '| #1 | — | 1 | — | — | — | ba5e11a | — | baseline |',
+        '| #2 | #1 | 3 | +2 | +2 vs #1 (noise unknown) | idea#1 (research#9) | 1100000 | 234k | more lines commit |',
+        '| #6 | #5 | 4 | — | +1 vs #2 (noise unknown) | idea#4 (t) | 4410000 | — | two commits commit |',
         '### History: latest notes (newest first)',
         '- comment#7 reviewer#7 on campaign#1: the cache keep holds on fresh data',
         '- comment#6 research#3 on campaign#1: batch 2: nothing new worth proposing',
@@ -247,7 +256,133 @@ def test_history_of_an_idea_that_builds_on_an_unscored_candidate(db: Database, c
     assert '| 1 | done | t | — | 2 | from an unscored base | 5 (candidate#3) |' in rendered, (
         'no delta without a base score'
     )
-    assert '| #3 | #2 | 5 | — | idea#1 (t) |' in rendered, 'no gain over a parent without a score'
+    assert '| #3 | #2 | 5 | — | +4 vs #1 (noise unknown) | idea#1 (t) |' in rendered, (
+        'no gain over a parent without a score: the gain over the best that it replaced'
+    )
+
+
+def test_a_new_best_shows_its_gain_over_the_best_that_it_replaced_when_two_runs_share_a_parent(
+    db: Database, campaign: Campaign
+) -> None:
+    """Two runs start from the baseline (score 1). The first scores 3 and is the best; the second scores 4 and replaces
+    it: its parent is the baseline, and the best that it replaced is the first run's candidate."""
+    with db.session() as s:
+        first = scored(s, idea(s, campaign, 'first'), 1, ({'score': 3, 'size': 1}, None))
+        second = scored(s, idea(s, campaign, 'second'), 1, ({'score': 4, 'size': 1}, None))
+        s.commit()
+        found = [e for e in in_order(s, CandidateScored) if e[0].target_id == second.id][-1][1]
+    assert (found.best, found.previous_best, found.previous_delta, found.previous_within) == (
+        second.id,
+        first.id,
+        1,
+        None,
+    ), 'noise_runs = 1: one evaluation each shows no noise'
+    assert found.told == (
+        'score 4 over 1 eval: the best of the score track now, rank 1 of 3; vs parent +3,'
+        f' vs previous best candidate#{first.id} +1 (noise unknown)'
+    )
+    rendered = render(db, campaign)
+    assert f'| #{first.id} | #1 | 3 | +2 | +2 vs #1 (noise unknown) | idea#1 (t) |' in rendered
+    assert f'| #{second.id} | #1 | 4 | +3 | +1 vs #{first.id} (noise unknown) | idea#2 (t) |' in rendered
+
+
+def test_a_remeasure_that_makes_an_older_candidate_the_best_again_names_the_best_just_before_in_its_own_row(
+    db: Database, campaign: Campaign
+) -> None:
+    """A (3) is the best, then its sibling B (4). A remeasure of A scores 7: its mean, 5, makes it the best again.
+
+    It replaced B, not the baseline that its first evaluation beat. The history keeps each new best with its own event:
+    A's first row stays +2 over the baseline.
+    """
+    with db.session() as s:
+        a = scored(s, idea(s, campaign, 'a'), 1, ({'score': 3, 'size': 1}, None))
+        b = scored(s, idea(s, campaign, 'b'), 1, ({'score': 4, 'size': 1}, None))
+        measured(s, a, {'score': 7, 'size': 1})
+        s.commit()
+        last = [e for e in in_order(s, CandidateScored) if e[0].target_id == a.id][-1][1]
+    assert (last.best, last.previous_best, last.previous_delta) == (a.id, b.id, 1)
+    assert last.told == (
+        f'score 5 over 2 evals: the best of the score track now, rank 1 of 3; vs parent +4, vs previous best'
+        f' candidate#{b.id} +1 (within noise)'
+    ), 'its own two evaluations show σ 2.83: a gain of 1 is within it'
+    rows = [line for line in render(db, campaign).splitlines() if line.startswith(f'| #{a.id} ')]
+    assert rows == [
+        f'| #{a.id} | #1 | 5 | +4 | +2 vs #1 (noise unknown) | idea#1 (t) | 1100000 | — | a commit |',
+        f'| #{a.id} | #1 | 5 | +4 | +1 vs #{b.id} (within noise) | idea#1 (t) | 1100000 | — | a commit |',
+    ]
+    with db.session() as s:
+        text_ = history(s, s.get_one(Campaign, campaign.id), campaign.config, ideas=[], notes=[], bests=1)
+    assert f'+1 vs #{b.id} (within noise)' in text_ and '+2 vs #1' not in text_, 'the newest row keeps its own event'
+
+
+def test_a_gain_over_the_previous_best_under_another_evaluator_than_the_columns_is_not_shown(
+    db: Database, campaign: Campaign
+) -> None:
+    with db.session() as s:
+        c = scored(s, idea(s, campaign, 'old'), 1, ({'score': 3, 'size': 1}, None))
+        s.commit()
+        p = s.get_one(Campaign, campaign.id)
+        p.config = p.config.model_copy(update={'evaluate': ['sh', '-c', 'echo v2']})
+        current_evaluator(s, p, p.config)
+        s.commit()
+        assert p.evaluator_id != 1
+    assert f'| #{c.id} | #1 | — | — | — | idea#1 (t) |' in render(db, campaign), 'no score of the new evaluator yet'
+
+
+def test_a_new_best_scored_before_piloop_recorded_the_best_it_replaced_shows_no_gain_over_it(
+    db: Database, campaign: Campaign
+) -> None:
+    """An event from before the field loads, and the history shows ``—`` rather than a reconstruction."""
+    with db.session() as s:
+        c = scored(s, idea(s, campaign, 'old'), 1, ({'score': 3, 'size': 1}, None))
+        s.commit()
+        s.execute(
+            text(
+                "UPDATE events SET payload = json_remove(payload, '$.previous_best', '$.previous_delta',"
+                " '$.previous_within') WHERE kind = 'candidate.scored' AND target_id = :c"
+            ),
+            {'c': c.id},
+        )
+        s.commit()
+        old = [e for e in in_order(s, CandidateScored) if e[0].target_id == c.id][-1][1]
+    assert (old.best, old.previous_best, old.previous_delta, old.previous_within) == (c.id, None, None, None)
+    assert f'| #{c.id} | #1 | 3 | +2 | — | idea#1 (t) |' in render(db, campaign), 'still a new best'
+
+
+def test_the_gain_over_the_previous_best_says_whether_the_noise_can_explain_it() -> None:
+    def said(
+        delta: float | None, within: bool | None, previous: int | None = 2, evaluator: int | None = 1
+    ) -> CandidateScored:
+        return CandidateScored(
+            track=TrackName('score'),
+            score=5,
+            measured=3,
+            best=CandidateId(3),
+            rank=1,
+            told='',
+            previous_best=None if previous is None else CandidateId(previous),
+            previous_delta=delta,
+            previous_within=within,
+            evaluator=None if evaluator is None else EvaluatorId(evaluator),
+        )
+
+    now = EvaluatorId(1)
+    assert [_previous(said(1, True), now), _previous(said(1, False), now), _previous(said(1, None), now)] == [
+        '+1 vs #2 (within noise)',
+        '+1 vs #2',
+        '+1 vs #2 (noise unknown)',
+    ]
+    shown = {
+        _previous(None, now),
+        _previous(said(None, None), now),
+        _previous(said(1, None, previous=None), now),
+        _previous(said(1, True), EvaluatorId(2)),
+        _previous(said(1, True, evaluator=None), now),
+    }
+    assert shown == {'—'}, (
+        'the baseline, a previous best without a score, a score that does not say, and one under another evaluator'
+        ' than the columns beside it'
+    )
 
 
 def test_cell_is_one_bounded_line() -> None:

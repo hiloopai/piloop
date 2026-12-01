@@ -284,6 +284,52 @@ def test_a_lucky_first_score_that_falls_short_once_confirmed_leaves_the_best(
     assert told(db, lucky).startswith('score 9.667 over 3 evals: rank 2 of 2; vs parent -0.3333')
 
 
+def test_a_new_best_names_the_best_just_before_it_also_when_a_remeasure_makes_an_older_candidate_the_best_again(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
+) -> None:
+    """The baseline scores 10. Two runs start from it: A scores 12 and is the best, then B scores 14 and replaces it.
+    A remeasure of A scores 20: its mean, 16, makes it the best again.
+
+    The fold replays A at the place where it became ready, against the baseline, but the best just before the remeasure
+    was B: A's worker hears its gain over B.
+    """
+    configure(db, campaign, evaluate=scores(tmp_path, 10, 12, 14, 20, 16), evaluator={'noise_runs': 1})
+    with db.session() as s:
+        s.execute(delete(Measurement))
+        s.commit()
+    ex = controller(db, runtime, tmp_path)
+    ex.remeasure(baseline(db, campaign.id).id)
+    a = submitted(db, campaign, running(db, campaign), commit(checkout(campaign, tmp_path, 'a'), 'base\na\n'))
+    ex.score_submission(a)
+    assert told(db, a) == 'score 12 over 1 eval: the best of the score track now, rank 1 of 2; vs parent +2'
+    b = submitted(db, campaign, running(db, campaign), commit(checkout(campaign, tmp_path, 'b'), 'base\nb\n'))
+    ex.score_submission(b)
+    assert told(db, b) == (
+        f'score 14 over 1 eval: the best of the score track now, rank 1 of 3; vs parent +4,'
+        f' vs previous best candidate#{a} +2 (noise unknown)'
+    ), 'two runs from one parent: the best that it replaced is the sibling'
+    with db.session() as s:
+        request_remeasure(s, s.get_one(Candidate, a), System.HUMAN, repeats=1)
+        s.commit()
+    ex.remeasure(a)
+    assert pool(db, campaign).best() == a
+    assert told(db, a) == (
+        f'score 16 over 2 evals: the best of the score track now, rank 1 of 3; vs parent +6,'
+        f' vs previous best candidate#{b} +2 (within noise)'
+    ), 'its two evaluations, 12 and 20, show the noise'
+    with db.session() as s:
+        [*_, (_, last)] = [e for e in in_order(s, CandidateScored) if e[0].target_id == a]
+        assert (last.previous_best, last.previous_delta, last.previous_within) == (b, 2, True)
+        assert last.evaluator == s.get_one(Campaign, campaign.id).evaluator_id
+    with db.session() as s:
+        request_remeasure(s, s.get_one(Candidate, a), System.HUMAN, repeats=1)
+        s.commit()
+    ex.remeasure(a)
+    with db.session() as s:
+        [*_, (_, again)] = [e for e in in_order(s, CandidateScored) if e[0].target_id == a]
+    assert (again.best, again.score, again.previous_best) == (a, 16, None), 'it was the best already: no new best'
+
+
 def test_a_confirmed_candidate_that_fails_the_sealed_split_or_is_excluded_is_never_best(
     db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
 ) -> None:
@@ -416,8 +462,9 @@ def test_a_claim_with_a_base_starts_the_run_there_and_its_submission_stands_agai
     lined = submitted(db, campaign, run_id, commit(path, 'base\nx\ny\nz\nw\n'))
     ex.score_submission(lined)
     assert told(db, lined) == (
-        "score 5 over 1 eval: the best of the score track now, rank 1 of 4; vs parent +2, vs your line's best +1"
-    )
+        'score 5 over 1 eval: the best of the score track now, rank 1 of 4; vs parent +2,'
+        f' vs previous best candidate#{better} +1 (noise unknown)'
+    ), 'the best of its line is the best that it replaced: one delta says it, and noise_runs = 1 shows no noise'
 
 
 def crash_revision(db: Database, candidate: CandidateId) -> str:
@@ -508,6 +555,11 @@ def test_after_an_evaluator_change_runs_wait_for_the_baseline_and_the_old_best_a
         p = s.get_one(Campaign, campaign.id)
         assert unmeasured(s, p) == [] and due(s, p) == []
     assert pool(db, campaign).best() == better
+    with db.session() as s:
+        [*_, (_, last)] = [e for e in in_order(s, CandidateScored) if e[0].target_id == better]
+    assert (last.best, last.previous_best) == (better, None), (
+        'the carried best was the best before its measurement under the new evaluator: it replaced nothing'
+    )
 
 
 def test_a_reference_whose_first_score_beats_the_best_is_confirmed_and_can_be_best(

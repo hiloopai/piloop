@@ -12,7 +12,7 @@ from piloop.db.models import Campaign, Event, EventModel
 from piloop.ids import TargetRef
 from piloop.plugins.campaign_type.kit.candidates.ids import CANDIDATE, CandidateId
 from piloop.plugins.campaign_type.kit.candidates.tables import Candidate
-from piloop.plugins.campaign_type.kit.evaluation.ids import TrackName
+from piloop.plugins.campaign_type.kit.evaluation.ids import EvaluatorId, TrackName
 from piloop.plugins.campaign_type.kit.pool.pool import Pool
 
 EventModel.retire('candidate.judged')  # 0.5 judged a candidate against its bar; 0.6 scores it into the pool
@@ -41,11 +41,25 @@ class CandidateScored(EventModel):
     """How much better its primary is than the best's then."""
     told: str
     """Where it stands, as its worker hears it (``Standing.told``)."""
+    previous_best: CandidateId | None = None
+    """When this scoring made it the best: the best of its track just before (``best_before``), under the same
+    evaluator. None otherwise, for a campaign type that does not say, and in the events from before this field."""
+    previous_delta: float | None = None
+    """How much better its primary is than ``previous_best``'s."""
+    previous_within: bool | None = None
+    """Whether ``previous_delta`` is within the noise, or None when the noise is unknown."""
+    evaluator: EvaluatorId | None = None
+    """The evaluator whose measurements its score and deltas are, or None when the type does not say."""
 
 
-def record_scored(s: Session, pool: Pool, candidate: CandidateId) -> CandidateScored:
-    """Emit ``CandidateScored`` for ``candidate``, where it stands in ``pool`` now. The caller commits."""
-    standing = pool.standing(candidate)
+def record_scored(
+    s: Session, pool: Pool, candidate: CandidateId, replaced: CandidateId | None = None
+) -> CandidateScored:
+    """Emit ``CandidateScored`` for ``candidate``, where it stands in ``pool`` now. The caller commits.
+
+    ``replaced`` is the best before this scoring (``best_before``), or None when the caller does not say.
+    """
+    standing = pool.standing(candidate, replaced)
     scored = CandidateScored(
         track=standing.track,
         score=standing.mean,
@@ -55,6 +69,10 @@ def record_scored(s: Session, pool: Pool, candidate: CandidateId) -> CandidateSc
         parent_delta=standing.vs_parent,
         best_delta=standing.vs_best,
         told=standing.told(),
+        previous_best=standing.previous,
+        previous_delta=standing.vs_previous,
+        previous_within=standing.previous_within,
+        evaluator=pool.evaluator,
     )
     emit(s, scored, TargetRef(CANDIDATE, candidate), System.DAEMON)
     return scored
