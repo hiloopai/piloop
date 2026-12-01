@@ -41,6 +41,13 @@ class CandidateScored(EventModel):
     """How much better its primary is than the best's then."""
     told: str
     """Where it stands, as its worker hears it (``Standing.told``)."""
+    previous_best: CandidateId | None = None
+    """When it is the best: the best of its track that it replaced, under the same evaluator (``Standing.previous``).
+    None otherwise, for a campaign type that does not say, and in the events from before this field."""
+    previous_delta: float | None = None
+    """How much better its primary is than ``previous_best``'s."""
+    previous_within: bool | None = None
+    """Whether ``previous_delta`` is within the noise, or None when the noise is unknown."""
 
 
 def record_scored(s: Session, pool: Pool, candidate: CandidateId) -> CandidateScored:
@@ -55,6 +62,9 @@ def record_scored(s: Session, pool: Pool, candidate: CandidateId) -> CandidateSc
         parent_delta=standing.vs_parent,
         best_delta=standing.vs_best,
         told=standing.told(),
+        previous_best=standing.previous,
+        previous_delta=standing.vs_previous,
+        previous_within=standing.previous_within,
     )
     emit(s, scored, TargetRef(CANDIDATE, candidate), System.DAEMON)
     return scored

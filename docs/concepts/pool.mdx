@@ -85,7 +85,10 @@ The message gives the score, the rank among the candidates that may be best, and
 ```
 
 - `vs parent`, `vs your line's best` and `vs best` are the gains. A positive gain is better.
-- `(within noise)` marks a gain within 2 σ.
+- A new best also gets `vs previous best`: its gain over the best that it replaced, when that is not its parent.
+  The new bests of `piloop history` show it as `previous best`.
+- `(within noise)` marks a gain within 2 σ. `(noise unknown)` marks a gain over the previous best when no repeated
+  evaluation shows σ, as with `noise_runs = 1`.
 - `it may not be best: …` gives the best rule's reason.
 - Every harness reads the message at its next `piloop` command, which prints it first. Claude Code also reads it after
   its next tool call.

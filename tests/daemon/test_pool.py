@@ -416,8 +416,9 @@ def test_a_claim_with_a_base_starts_the_run_there_and_its_submission_stands_agai
     lined = submitted(db, campaign, run_id, commit(path, 'base\nx\ny\nz\nw\n'))
     ex.score_submission(lined)
     assert told(db, lined) == (
-        "score 5 over 1 eval: the best of the score track now, rank 1 of 4; vs parent +2, vs your line's best +1"
-    )
+        'score 5 over 1 eval: the best of the score track now, rank 1 of 4; vs parent +2,'
+        f' vs previous best candidate#{better} +1 (noise unknown)'
+    ), 'the best of its line is the best that it replaced: one delta says it, and noise_runs = 1 shows no noise'
 
 
 def crash_revision(db: Database, candidate: CandidateId) -> str:

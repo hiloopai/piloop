@@ -4,7 +4,7 @@ These build a ``Pool`` from its entries, without a database: ``tests/daemon/test
 """
 
 from dataclasses import replace
-from statistics import fmean
+from statistics import fmean, stdev
 
 from piloop.config import CampaignConfig
 from piloop.plugins.campaign_type.kit.candidates.ids import CandidateId, Origin
@@ -139,9 +139,77 @@ def test_the_best_of_a_line_is_the_best_ranked_ancestor_and_is_told_apart_from_t
     assert found.standing(C(3)).vs_line is None, 'the best of its line is its parent'
     assert (
         found.standing(C(5)).told()
-        == 'score 10 over 1 eval: the best of the score track now, rank 1 of 5; vs parent +5'
-    )
+        == 'score 10 over 1 eval: the best of the score track now, rank 1 of 5; vs parent +5,'
+        ' vs previous best candidate#2 +2'
+    ), 'its parent is not the best that it replaced'
     assert found.worth_branching(k=1) == [C(5), C(2)], 'one other line, its best'
+
+
+def test_a_new_best_is_told_its_gain_over_the_best_that_it_replaced_when_another_run_moved_the_best() -> None:
+    """Two runs start from the baseline. candidate#2 becomes the best; candidate#3, a sibling, then beats it.
+
+    Its parent is the baseline, and the best that it replaced is candidate#2. σ is 1, from its three evaluations.
+    """
+    found = pool(
+        entry(1, None, score(10, 10, 10)),
+        entry(2, 1, score(13, 14, 15)),
+        entry(3, 1, score(19, 20, 21)),
+        confirm=3,
+    )
+    assert found.best() == C(3)
+    assert found.fold.replaced == {C(2): C(1), C(3): C(2)}
+    best = found.standing(C(3))
+    assert (best.previous, best.vs_previous, best.previous_within) == (C(2), 6, False)
+    assert best.told() == (
+        'score 20 over 3 evals: the best of the score track now, rank 1 of 3; vs parent +10,'
+        ' vs previous best candidate#2 +6 (σ 1)'
+    )
+    replaced = found.standing(C(2))
+    assert (replaced.previous, replaced.vs_previous, replaced.previous_within) == (None, None, None), 'not the best'
+    first = pool(entry(1, None, score(10, 10, 10)), entry(2, 1, score(13, 14, 15)), confirm=3).standing(C(2))
+    assert first.previous == C(1)
+    assert first.told() == 'score 14 over 3 evals: the best of the score track now, rank 1 of 2; vs parent +4 (σ 1)', (
+        'the best that it replaced is its parent: vs parent says it'
+    )
+    baseline = found.standing(C(1))
+    assert baseline.previous is None, 'the baseline replaced nothing'
+
+
+def test_a_new_best_whose_gain_over_the_best_it_replaced_is_within_the_noise_says_so() -> None:
+    """σ is 2, from the new best's three evaluations: a gain of 1 over three evaluations against three is within
+    2·2·√(2/3) = 3.27."""
+    found = pool(
+        entry(1, None, score(5, 5, 5)),
+        entry(2, 1, score(10, 12, 14)),
+        entry(3, 1, score(11, 13, 15)),
+        confirm=3,
+    )
+    best = found.standing(C(3))
+    assert (best.previous, best.vs_previous, best.previous_within) == (C(2), 1, True)
+    assert 'vs_previous' in best.within
+    assert best.told().endswith('; vs parent +8, vs previous best candidate#2 +1 (within noise) (σ 2)')
+
+
+def test_the_noise_of_a_new_best_is_unknown_without_repeated_evaluations_and_0_for_an_evaluator_whose_runs_agree() -> (
+    None
+):
+    """With ``noise_runs = 1`` one evaluation confirms, and nothing shows the noise: σ 0 would claim a sure gain."""
+    once = CampaignConfig(
+        name='v', metrics=SCORED.metrics, evaluate=['true'], plugins=MODELS, evaluator={'noise_runs': 1}
+    )
+    entries = (entry(1, None, score(10)), entry(2, 1, score(12)), entry(3, 1, score(13)))
+    unknown = pool(*entries, cfg=once)
+    assert unknown.sigma() == 0.0, 'what the other deltas read, as before'
+    assert unknown.noise() is None
+    best = unknown.standing(C(3))
+    assert (best.previous, best.vs_previous, best.previous_within) == (C(2), 1, None)
+    assert best.told().endswith('; vs parent +3, vs previous best candidate#2 +1 (noise unknown)')
+    remeasured = pool(entry(1, None, score(10)), entry(2, 1, score(12)), entry(3, 1, score(12, 14)), cfg=once)
+    assert remeasured.noise() == stdev([12, 14]), "the best's own evaluations show it once it has two"
+    agree = pool(*entries).standing(C(3))
+    assert (agree.previous_within, agree.told().endswith('vs previous best candidate#2 +1')) == (False, True), (
+        "one evaluation confirms because the baseline's agree: no noise"
+    )
 
 
 def test_a_line_stops_at_a_parent_outside_the_pool_and_at_a_cycle() -> None:

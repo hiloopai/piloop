@@ -119,6 +119,11 @@ def test_a_merge_that_adds_nothing_or_scores_worse_than_the_trunk_is_refused_wit
         assert decide(s, batch) is True
         s.commit()
     assert told(db, first) == f'merged into the trunk: candidate#{batch.merge}, score 2'
+    with db.session() as s:
+        decision = [e for e in in_order(s, CandidateScored) if e[0].target_id == first][-1][1]
+    assert (decision.previous_best, decision.previous_delta, decision.previous_within) == (None, None, None), (
+        'the type decides a submission on its merge: it says no gain over a previous best'
+    )
     # its own file, which the trunk has: the merge is the trunk again
     same = submitted(db, campaign, running(db, campaign), work(campaign, tmp_path, 'same', {'a.txt': 'a\n'}))
     assert batch_of(db, campaign) is None

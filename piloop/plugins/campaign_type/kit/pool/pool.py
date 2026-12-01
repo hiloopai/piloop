@@ -180,14 +180,24 @@ class Standing:
     """How many may be best."""
     vs_parent: float | None
     vs_line: float | None
-    """The gain over the best of its line, the candidates on its chain of parents, when that is neither its parent nor
-    the best."""
+    """The gain over the best of its line, the candidates on its chain of parents, when that is not its parent, the best
+    or ``previous``."""
     vs_best: float | None
     sigma: float | None
     """The standard deviation of the best's own evaluations of the primary, or None with fewer than two."""
     sealed: float | None
     within: tuple[str, ...] = ()
-    """The deltas of ``vs_parent``, ``vs_line`` and ``vs_best`` that are within the noise, by name."""
+    """The deltas of ``vs_parent``, ``vs_line``, ``vs_best`` and ``vs_previous`` that are within the noise, by name."""
+    parent: CandidateId | None = None
+    """Its parent."""
+    previous: CandidateId | None = None
+    """When it is the best: the best that it replaced in the fold (``Fold.replaced``), on its track and under the same
+    evaluator. None for the baseline and for a candidate that is not the best."""
+    vs_previous: float | None = None
+    """The gain over ``previous``."""
+    previous_within: bool | None = None
+    """Whether ``vs_previous`` is within the noise (``Pool.within``), or None when the noise is unknown
+    (``Pool.noise``)."""
 
     def told(self) -> str:
         """What its run's worker hears, after ``candidate#<id> (<revision>):``."""
@@ -215,16 +225,26 @@ class Standing:
 
     def _deltas(self, *, best: bool = True) -> str:
         parts = [
-            f'{label} {number(value, signed=True)}{" (within noise)" if key in self.within else ""}'
+            f'{label} {number(value, signed=True)}{self._noise(key)}'
             for key, label, value in (
                 ('vs_parent', 'vs parent', self.vs_parent),
                 ('vs_line', "vs your line's best", self.vs_line),
                 ('vs_best', f'vs best candidate#{self.best}', self.vs_best if best else None),
+                ('vs_previous', f'vs previous best candidate#{self.previous}', self._vs_previous()),
             )
             if value is not None
         ]
         sigma = f' (σ {number(self.sigma)})' if self.sigma is not None and self.sigma > 0 else ''
         return ('; ' + ', '.join(parts) + sigma) if parts else ''
+
+    def _noise(self, key: str) -> str:
+        if key in self.within:
+            return ' (within noise)'
+        return ' (noise unknown)' if key == 'vs_previous' and self.previous_within is None else ''
+
+    def _vs_previous(self) -> float | None:
+        """The gain over the best that it replaced, when that is not its parent: ``vs parent`` gives that one."""
+        return self.vs_previous if self.previous is not None and self.previous != self.parent else None
 
 
 @dataclass(frozen=True)
@@ -249,6 +269,8 @@ class Fold:
     """The step where the fold stops: the rule has not answered it. None when the fold reached the end."""
     error: str | None = None
     """Why the rule could not answer ``waiting`` (``Answer.UNANSWERED``), or None while nobody asked it yet."""
+    replaced: dict[CandidateId, CandidateId] = field(default_factory=dict)
+    """Each candidate that the rule kept on the way, with the best that it replaced then."""
 
 
 @dataclass(frozen=True)
@@ -422,24 +444,25 @@ class Pool:
         """
         best: CandidateId | None = self.baseline
         refused: dict[CandidateId, str] = {}
+        replaced: dict[CandidateId, CandidateId] = {}
         for c in self.ready():
             if not self._asked(c, best):
                 continue
             assert best is not None  # a ready candidate's campaign has a baseline
             step = Step(c, best, self.key(c, best))
             if (found := self.answers.get((c, step.key))) is None:
-                return Fold(best, refused, step)
+                return Fold(best, refused, step, replaced=replaced)
             answer, reason = found
             match answer:
                 case Answer.KEEP:
-                    best = c
+                    best, replaced[c] = c, best
                 case Answer.REFUSE:
                     refused[c] = reason or 'refused'
                 case Answer.UNANSWERED:
-                    return Fold(best, refused, step, reason or 'no error')
+                    return Fold(best, refused, step, reason or 'no error', replaced)
                 case never:
                     assert_never(never)
-        return Fold(best, refused)
+        return Fold(best, refused, replaced=replaced)
 
     def _asked(self, c: CandidateId, best: CandidateId | None) -> bool:
         """Whether the rule decides if ``c``, which has a mean, may replace ``best``.
@@ -521,13 +544,36 @@ class Pool:
 
     def sigma(self) -> float | None:
         """The standard deviation of the best's evaluations of the primary: 0 for an evaluator whose runs agree."""
-        if self.confirm == 1:
-            return 0.0
+        return 0.0 if self.confirm == 1 else self._spread()
+
+    def _spread(self) -> float | None:
+        """The standard deviation of the best's evaluations of the primary, or None with fewer than two."""
         best = self.best()
         values = (
             [] if best is None or best not in self.entries else self.entries[best].samples.get(self.primary.name, [])
         )
         return stdev(values) if len(values) >= 2 else None
+
+    def noise(self) -> float | None:
+        """The noise that a gain of the best is judged against (``within``): ``sigma``, or None when it is unknown.
+
+        ``sigma`` is 0 when one evaluation confirms. That is known only when the baseline's evaluations agree
+        (``confirm_runs``): with ``[evaluator] noise_runs`` below 2 it is the spread of the best's own evaluations, and
+        None without two.
+        """
+        if self.confirm == 1 and self.cfg.evaluator.noise_runs < 2:
+            return self._spread()
+        return self.sigma()
+
+    def within(self, c: CandidateId, other: CandidateId | None, sigma: float | None) -> bool | None:
+        """Whether the gain of ``c`` over ``other`` is within ``WITHIN`` standard deviations of their difference.
+
+        ``sigma`` is the noise of one evaluation. None when either has no mean, or the noise is unknown.
+        """
+        gain = self.gain(c, other)
+        if gain is None or sigma is None or other is None:
+            return None
+        return abs(gain) <= WITHIN * sigma * sqrt(1 / max(self._n(c), 1) + 1 / max(self._n(other), 1))
 
     def gain(self, c: CandidateId, other: CandidateId | None) -> float | None:
         """How much better the primary of ``c`` is than ``other``'s: positive when better."""
@@ -539,18 +585,12 @@ class Pool:
     def standing(self, c: CandidateId) -> Standing:
         """Where ``c`` stands. ``c`` must be in the pool."""
         entry, best, ranked = self.entries[c], self.best(), self.ranked
+        previous = self.fold.replaced.get(c) if c == best else None
         line, sigma = self.line_best(c), self.sigma()
+        line = None if line in (best, entry.parent, previous) else line  # another delta gives its gain
         deltas = {'vs_parent': entry.parent, 'vs_line': line, 'vs_best': best}
-        within = tuple(
-            key
-            for key, other in deltas.items()
-            if other is not None
-            and (key != 'vs_line' or other not in (best, entry.parent))
-            and (gain := self.gain(c, other)) is not None
-            and sigma is not None
-            and other is not None
-            and abs(gain) <= WITHIN * sigma * sqrt(1 / max(entry.status.scored, 1) + 1 / max(self._n(other), 1))
-        )
+        within = tuple(key for key, other in deltas.items() if self.within(c, other, sigma))
+        previous_within = self.within(c, previous, self.noise())
         confirmed = self.confirmed(c)
         return Standing(
             candidate=c,
@@ -565,11 +605,15 @@ class Pool:
             rank=ranked.index(c) + 1 if c in ranked else (1 if c == best else None),
             of=max(len(ranked), 1),
             vs_parent=self.gain(c, entry.parent),
-            vs_line=self.gain(c, line) if line not in (None, best, entry.parent) else None,
+            vs_line=self.gain(c, line),
             vs_best=self.gain(c, best),
             sigma=sigma,
             sealed=entry.sealed if confirmed else None,
-            within=within,
+            within=(*within, 'vs_previous') if previous_within else within,
+            parent=entry.parent,
+            previous=previous,
+            vs_previous=self.gain(c, previous),
+            previous_within=previous_within,
         )
 
     def _would_be_best(self, c: CandidateId) -> bool:

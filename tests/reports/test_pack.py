@@ -108,8 +108,8 @@ def test_the_pack_of_a_campaign(db: Database, campaign: Campaign, tmp_path: Path
         '- comment#3 decision by human on campaign#1: no external data',
         '- comment#2 note by orchestrator on campaign#1: digest: best #2 +2 over the start (+1 lines)',
     )
-    assert '| #2 | #1 | 3 | +2 | idea#1 (orchestrator) |' in text, (
-        'the new bests show the gain of each over its parent and who proposed its idea'
+    assert '| #2 | #1 | 3 | +2 | +2 vs #1 (noise unknown) | idea#1 (orchestrator) |' in text, (
+        'the new bests show the gain of each over its parent and over the best that it replaced, and who proposed its idea'
     )
     assert 'not a digest' not in text, "a note by the daemon is neither an agent's report nor a digest"
     assert 'family' not in text and 'seed' not in text, 'the pack has no families and no seeds'
