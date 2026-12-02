@@ -99,8 +99,8 @@ never scored: it is a `skipped` candidate.
 
 ## Lines and bases
 
-A run starts from the best. An implementer can start from another candidate when it claims an idea, before the run's
-first submission:
+A run starts from the best, unless the campaign's [branch policy](/plugins/rules#branch-policies) starts it on another
+line. An implementer can start from another candidate when it claims an idea, before the run's first submission:
 
 ```bash
 piloop idea claim 7 --base 14

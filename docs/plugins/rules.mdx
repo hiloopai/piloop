@@ -16,6 +16,8 @@ import ContractPriceList from '/snippets/generated/contract-price-list.mdx';
 import ContractLaunchPolicy from '/snippets/generated/contract-launch-policy.mdx';
 import ContractHarnessChoice from '/snippets/generated/contract-harness-choice.mdx';
 import ContractLiveness from '/snippets/generated/contract-liveness.mdx';
+import ContractWorkPolicy from '/snippets/generated/contract-work-policy.mdx';
+import ContractBranchPolicy from '/snippets/generated/contract-branch-policy.mdx';
 import ContractEscalation from '/snippets/generated/contract-escalation.mdx';
 import StopAnswers from '/snippets/generated/stop-answers.mdx';
 import Facts from '/snippets/generated/facts.mdx';
@@ -289,6 +291,95 @@ resume comes first, and a full harness passes its turn. A harness that `piloop l
 replaced.
 
 <ContractHarnessChoice />
+
+## Work policies
+
+A **work policy** says how many fresh runs each role that does runs starts. Each campaign picks its own, in
+`piloop.toml`:
+
+```toml
+[plugins.work_policy]
+provider = "slots"   # the default
+refill = false       # each slot runs once
+```
+
+The built-in `slots` starts a run in each free slot of each role (`max_concurrent`), so a slot whose run ends starts
+the next one. With `refill = false`, each slot runs one attempt: on each pass, a role starts at most `max_concurrent`
+minus its attempts, and at most its free slots. Its attempts are its runs queued since the campaign last opened that
+are still open, or that ended `finished`, `gave_up`, `failed` or `timed_out`. Once a role has `max_concurrent`
+attempts, its slots stay idle. The stop rule still decides when the campaign stops: set `max_hours`, or run
+`piloop campaign stop` once the slots are idle.
+
+Exactly what starts another run with `refill = false`:
+
+| Event | Another run? |
+|---|---|
+| A run ends `finished`, `gave_up`, `failed` (its process or its save failed) or `timed_out` | No: it was the slot's attempt. |
+| `piloop run cancel` or `piloop agent cancel` ends a run (`cancelled`) | Yes: a cancelled run is no attempt, so its slot starts a fresh run on the next pass. To stop a slot, lower `max_concurrent` or stop the campaign. |
+| A remote worker is lost (`worker_lost`), the liveness policy ends a stuck agent (`stalled`), or no agent started (`not_started`) | Yes. A run whose agent never starts keeps being replaced until the launch breaker pauses launches. |
+| The daemon stops (`daemon_stopped`) or dies (`stale`) while a run is open | Yes, for those runs, once a daemon runs again. The restart itself starts nothing: the attempts are rows of the database. |
+| `piloop init` removes a role whose run was queued (`role_removed`) | The role has no slots any more. |
+| `piloop campaign stop` (`campaign_stopped`), then `piloop campaign reopen` | Yes: the attempts count from the latest reopen, so each slot runs one attempt again. |
+| `piloop init` changes `[plugins.work_policy]` or `max_concurrent` | From the next pass. The attempts still count from the latest reopen, not from the change: turning `refill` off after `max_concurrent` attempts leaves the slots idle at once, and raising `max_concurrent` by one starts one more run. Lowering it ends no open run. |
+
+piloop reads the policy from the campaign's stored `piloop.toml` on each pass of the campaign, and asks it only on a
+pass where some role has a free slot. The `optimization` and `accumulating` types consume it, in their run queue. A
+campaign type with a planner of its own validates and stores `[plugins.work_policy]`, but uses it only if its planner
+asks it (`planned` in `piloop.plugins.work_policy.contract`).
+
+The policy only plans. piloop never starts more runs than a role has free slots, nor more than the stop rule's
+`max_runs` leaves, nor a run within its wrap-up lead of the stop. A policy that plans more runs than a role has free
+slots breaks its contract. What a run works on stays with its implementer, which claims or proposes its ideas.
+
+<ContractWorkPolicy />
+
+## Branch policies
+
+A **branch policy** picks the candidate that each fresh run starts from. Each campaign picks its own, in
+`piloop.toml`:
+
+```toml
+[plugins.branch_policy]
+provider = "lines"   # the default is "incumbent"
+width = 2            # the runs start from the best and the best of the next line, in turn
+```
+
+The campaign type offers the candidates (`CampaignType.parents`), its base first. An `optimization` campaign offers
+its base, the best. When that base is the best of the first track, it also offers the best of up to 3 other lines,
+best first ([lines and bases](/concepts/pool#lines-and-bases)), but only those that a run may start from unasked: the
+best rule kept the candidate on the way to the best, under the current evaluator and `piloop.toml`. With the built-in
+`baseline` rule and no guardrail, no floor on the primary and no sealed split, the rule has nothing to refuse, and every
+such line is offered. A candidate that never beat the best was never judged, so it may break a guardrail. No run
+starts there unless its implementer names it with `--base`. The brief still names these lines to the worker.
+
+An `accumulating` campaign offers the trunk alone, so every policy starts its runs there. A campaign type that moves
+its base elsewhere than the best (a subclass of `optimization` that overrides `base`) gets its base alone, unless it
+also overrides `parents`. The built-in `incumbent`, the default, starts every run from the base, and piloop then reads
+no other line. The built-in `lines` gives the n-th run of a role the n-th of the `width` first candidates offered.
+
+piloop asks the policy when it queues a run, and again when the run claims an idea before its first submission: the
+run moves to where the policy picks then, as it moves to a new best with `incumbent`. `piloop idea claim --base` still
+starts a run where its implementer says. The brief, rendered when the run launches, says where the run was queued,
+and, when that is not the best at that moment, which candidate is. The best rule, not the branch policy, decides
+which candidate is the best. The `optimization` and `accumulating` types ask the branch policy in their run queue, and
+every claim does; a campaign type with a planner of its own asks it only if its planner does (`offered` and `pick` in
+`piloop.plugins.campaign_type.kit.runs.parents`).
+
+<ContractBranchPolicy />
+
+### Change one thing at a time
+
+Three parts of `piloop.toml` set three separate things. Change one, and the others stay as they are:
+
+| What it sets | Where | Default |
+|---|---|---|
+| How many runs start, and whether a slot whose run ended starts another | `[plugins.work_policy]` | `slots`, `refill = true` |
+| The candidate that each run starts from | `[plugins.branch_policy]` | `incumbent` |
+| What the brief of a run shows, and whether its agent continues the last session | `sections` and `continuity` of [`[plugins.role.<name>]`](/concepts/roles#sections) | the role's sections, `fresh` |
+
+To compare refill on and off, run the campaign twice with the same `max_concurrent`, harnesses, models, evaluator and
+`max_hours`, and set `refill = false` in one of the two. Sections shape what a brief shows, and hide nothing: an agent
+can read the whole campaign with `piloop sql`.
 
 ## Liveness policies
 

@@ -21,7 +21,7 @@ from piloop.plugins.campaign_type.consumers import AGENT_SESSIONS
 from piloop.plugins.campaign_type.kit.candidates.tables import Candidate
 from piloop.plugins.campaign_type.kit.pool.best_rule.baseline import Baseline
 from piloop.plugins.campaign_type.kit.pool.best_rule.contract import Case, Keep, Refuse, Unanswered
-from piloop.plugins.campaign_type.kit.pool.pool import best_of
+from piloop.plugins.campaign_type.kit.pool.pool import baseline, best_of
 from piloop.plugins.campaign_type.kit.runs.ids import RunEnd
 from piloop.plugins.campaign_type.kit.runs.tables import RunClaim
 from piloop.plugins.campaign_type.optimization import Optimization
@@ -243,6 +243,14 @@ class Needy(Subprocess):
     """A runtime with a setting that has no default: an instance only through a table that sets it."""
 
     level: int
+
+
+class Pinned(Optimization):
+    """``pinned``: optimization, except that new work starts from the baseline, not from the best."""
+
+    def base(self, s: Session, campaign: Campaign) -> Candidate | None:
+        """The baseline."""
+        return baseline(s, campaign)
 
 
 class Waiting(Optimization):

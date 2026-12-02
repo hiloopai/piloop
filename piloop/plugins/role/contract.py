@@ -227,8 +227,8 @@ class ImplementerRole(RoleConfig):
     cost."""
     persistent: bool = False
     """Each implementer works its whole ``timeout``, the period of a flush to the best: it claims, asks for
-    (``piloop escalate``) or proposes ideas as it wants, and the next run of its slot starts from the campaign type's
-    base. It selects the End section of the built-in prompt, or a plugin role's ``PERSISTENT_PROMPT``, and nothing
+    (``piloop escalate``) or proposes ideas as it wants, and the next run of its slot starts where the campaign's branch
+    policy picks: the best, by default. It selects the End section of the built-in prompt, or a plugin role's ``PERSISTENT_PROMPT``, and nothing
     else."""
     IDEAS: ClassVar[str] = '- A hunch for another run goes in a note, with its numbers.'
     SURFACE: ClassVar[Surface] = Surface.RUN

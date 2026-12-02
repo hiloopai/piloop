@@ -32,6 +32,11 @@ def attempt() -> ColumnElement[bool]:
     return Run.end.is_(None) | Run.end.in_(ATTEMPTS)
 
 
+def since_reopen(s: Session, campaign: Campaign) -> tuple[ColumnElement[bool], ...]:
+    """Select the runs queued since the campaign's latest reopen: every run if it never was."""
+    return _since_reopen(s, campaign, Run.created_at)
+
+
 def scored() -> ColumnElement[bool]:
     """Select the runs that have a candidate that is measured or waiting for its score."""
     return exists().where(
@@ -152,7 +157,7 @@ def runs(s: Session, campaign: Campaign) -> int:
     starts more runs than ``max_runs``.
     """
     holding = counted() | (attempt() & unsettled())
-    return _over_runs(s, campaign, func.count(Run.id), holding, *_since_reopen(s, campaign, Run.created_at)) or 0
+    return _over_runs(s, campaign, func.count(Run.id), holding, *since_reopen(s, campaign)) or 0
 
 
 def runs_without_best(s: Session, campaign: Campaign, before: datetime | None = None) -> int:

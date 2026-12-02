@@ -117,6 +117,8 @@ price_list = "piloop.plugins.price_list.contract:PRICE_LISTS"
 launch_policy = "piloop.plugins.launch_policy.contract:LAUNCH_POLICIES"
 harness_choice = "piloop.plugins.harness_choice.contract:HARNESS_CHOICES"
 liveness = "piloop.plugins.liveness.contract:LIVENESS"
+work_policy = "piloop.plugins.work_policy.contract:WORK_POLICIES"
+branch_policy = "piloop.plugins.campaign_type.kit.runs.branch_policy.contract:BRANCH_POLICIES"
 
 # What runs in the daemon for a capability, or for a provider that needs the daemon, by its name
 # (piloop.plugins.contribution.CONTRIBUTORS).
@@ -229,6 +231,13 @@ round_robin = "piloop.plugins.harness_choice.round_robin:RoundRobin"
 
 [project.entry-points."piloop.liveness_policies"]
 probes = "piloop.plugins.liveness.probes:Probes"
+
+[project.entry-points."piloop.work_policies"]
+slots = "piloop.plugins.work_policy.slots:Slots"
+
+[project.entry-points."piloop.branch_policies"]
+incumbent = "piloop.plugins.campaign_type.kit.runs.branch_policy.incumbent:Incumbent"
+lines = "piloop.plugins.campaign_type.kit.runs.branch_policy.lines:BestLines"
 
 [project.entry-points."piloop.campaign_types"]
 optimization = "piloop.plugins.campaign_type.optimization:Optimization"

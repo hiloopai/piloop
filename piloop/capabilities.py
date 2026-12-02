@@ -120,6 +120,11 @@ from piloop.plugins.harness_choice.contract import HARNESS_CHOICES, HarnessChoic
 from piloop.plugins.harness_choice.round_robin import RoundRobin
 from piloop.plugins.liveness.contract import LIVENESS, LivenessPolicy, AgentCase, Alive, Stalled, EscalateStall
 from piloop.plugins.liveness.probes import Probes
+from piloop.plugins.work_policy.contract import WORK_POLICIES, WorkPolicy, WorkCase, RoleSlots
+from piloop.plugins.work_policy.slots import Slots
+from piloop.plugins.campaign_type.kit.runs.branch_policy.contract import BRANCH_POLICIES, BranchPolicy, BranchCase
+from piloop.plugins.campaign_type.kit.runs.branch_policy.incumbent import Incumbent
+from piloop.plugins.campaign_type.kit.runs.branch_policy.lines import BestLines
 from piloop.plugins.harness.contract import ModelId
 from piloop.plugins.fact_source.leases import LeaseFacts
 from piloop.plugins.fact_source.models import ModelFacts, Price

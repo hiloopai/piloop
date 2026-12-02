@@ -14,7 +14,6 @@ from piloop.db.events import emit
 from piloop.db.models import Campaign, Comment, EventModel, ReadBy
 from piloop.db.session import write_lock
 from piloop.ids import CampaignId, CommentKind, TargetRef
-from piloop.plugins.campaign_type.contract import CAMPAIGN_TYPES
 from piloop.plugins.campaign_type.kit.backlog.ideas import holders
 from piloop.plugins.campaign_type.kit.backlog.ids import IDEA, IdeaId, IdeaStatus, LinkKind
 from piloop.plugins.campaign_type.kit.backlog.tables import Idea, IdeaLink
@@ -24,6 +23,7 @@ from piloop.plugins.campaign_type.kit.evaluation.ids import TrackName
 from piloop.plugins.campaign_type.kit.evaluation.submissions import submitted
 from piloop.plugins.campaign_type.kit.runs.ids import OPEN_RUNS, RUN
 from piloop.plugins.campaign_type.kit.runs.ops import run_of_actor
+from piloop.plugins.campaign_type.kit.runs.parents import parent_of
 from piloop.plugins.campaign_type.kit.runs.tables import Run, RunClaim
 
 
@@ -106,8 +106,9 @@ class Claim:
 def claim(s: Session, idea_id: IdeaId, *, actor: Actor, base: CandidateId | None = None) -> Claim:
     """Claim the open idea for the actor's run: the run works on it, and the idea is ``claimed``. The caller commits.
 
-    With ``base``, the run starts from that candidate instead of its campaign type's base (``_based``). Without, a run
-    whose type's base moved since it was queued moves there (``_moved``). Either only before its first submission.
+    With ``base``, the run starts from that candidate instead of where its campaign's branch policy starts it
+    (``_based``). Without, a run whose pick moved since it was queued moves there (``_moved``). Either only before its
+    first submission.
 
     A run claims any number of ideas, and its claims end with the run: its campaign type settles each one
     (``CampaignType.settle``). The checks and the write are one write transaction, so two runs never claim one idea,
@@ -124,7 +125,10 @@ def claim(s: Session, idea_id: IdeaId, *, actor: Actor, base: CandidateId | None
 
 
 class BaseMoved(EventModel):
-    """A run's claim moved it to its campaign type's base, which moved since the run was queued (``_moved``)."""
+    """A run's claim moved it to where its campaign's branch policy starts it, which moved since the run was queued.
+
+    With the default policy, that is its campaign type's base (``_moved``).
+    """
 
     READ_BY: ClassVar[ReadBy] = ReadBy.READERS
     kind: Literal['run.base_moved'] = 'run.base_moved'
@@ -134,15 +138,15 @@ class BaseMoved(EventModel):
 
 
 def _moved(s: Session, run: Run, actor: Actor) -> CandidateId | None:
-    """Move ``run``, which claimed with no base of its own, to its campaign type's base, and return it if it moved.
+    """Move ``run``, which claimed with no base of its own, to where the branch policy starts it now, if that moved.
 
-    The base moves while a run waits to start or to claim: a new best, a new trunk. Only before the run's first
-    submission, which is a child of its base. Its checkout moves too: a checkout that has commits of its own refuses to
-    move (``Repository.switch``).
+    The pick moves while a run waits to start or to claim: a new best, a new trunk, a new best of a line. Only before
+    the run's first submission, which is a child of its base. Its checkout moves too: a checkout that has commits of its
+    own refuses to move (``Repository.switch``). Returns the candidate that it moved to.
     """
     if submitted(s, run.id):
         return None
-    found = CAMPAIGN_TYPES.model_of(run.campaign.type)().base(s, run.campaign)
+    found = parent_of(s, run)
     if found is None or found.id == run.base_candidate_id:
         return None
     was, run.base_candidate_id = run.base_candidate_id, found.id
@@ -151,13 +155,13 @@ def _moved(s: Session, run: Run, actor: Actor) -> CandidateId | None:
 
 
 class BaseChosen(EventModel):
-    """A run's worker chose the candidate that the run starts from, instead of the best (``--base``)."""
+    """A run's worker chose the candidate that the run starts from, instead of its branch policy's pick (``--base``)."""
 
     READ_BY: ClassVar[ReadBy] = ReadBy.READERS
     kind: Literal['run.base_chosen'] = 'run.base_chosen'
     candidate: CandidateId
     was: CandidateId
-    """The candidate that the run started from: the best when it was queued."""
+    """The candidate that the run started from: the best when it was queued, with the default branch policy."""
 
 
 def _based(s: Session, run: Run, base: CandidateId | None, actor: Actor) -> None:

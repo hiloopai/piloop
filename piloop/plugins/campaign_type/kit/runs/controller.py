@@ -82,6 +82,7 @@ from piloop.ids import (
 )
 from piloop.net.tokens import Tokens
 from piloop.otel import Span, Tracer
+from piloop.plugins.campaign_type.contract import CAMPAIGN_TYPES
 from piloop.plugins.campaign_type.kit.backlog.tables import Idea
 from piloop.plugins.campaign_type.kit.candidates.ids import CANDIDATE, CandidateId, Origin
 from piloop.plugins.campaign_type.kit.candidates.references import resolve
@@ -1331,10 +1332,12 @@ class RunController:
         campaign = run.campaign
         evaluator_id = campaign.evaluator_id
         at_base = ', '.join(f'{t.primary.name}={score(base, evaluator_id, t.primary)}' for t in cfg.all_tracks)
+        best = CAMPAIGN_TYPES.model_of(campaign.type)().base(s, campaign)  # now: it moves while a run waits to launch
+        which = 'the best' if best is None or best.id == base.id else f'not the best (candidate#{best.id})'
         lines = [
             f'- Your session ends at `${DEADLINE_ENV}` (Unix time), {round(timeout / 60, 1):g} minutes after it starts.'
             f' You are told to wrap up {round(lead / 60, 1):g} minutes before: start no command that can run past it.',
-            f'- Starting from candidate#{base.id}, the best: {at_base} — {base.summary}',
+            f'- Starting from candidate#{base.id}, {which}: {at_base} — {base.summary}',
             *branching(s, campaign),
         ]
         lines += [

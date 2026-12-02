@@ -10,7 +10,7 @@ writes the ideas, their links and priorities, and may make tables of its own.
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final
 
-from piloop.plugins.campaign_type.contract import Planner, TypeHost
+from piloop.plugins.campaign_type.contract import CampaignType, Planner, TypeHost
 from piloop.plugins.campaign_type.optimization import Optimization
 
 if TYPE_CHECKING:  # piloop.config imports the capabilities, and the database imports piloop.config
@@ -39,6 +39,14 @@ class Accumulating(Optimization):
         from piloop.plugins.campaign_type.accumulating.trunk import head
 
         return head(s, campaign)
+
+    def parents(self, s: Session, campaign: Campaign) -> list[Candidate]:
+        """The trunk alone: each accepted submission merges onto it, so every run starts there.
+
+        ``Optimization.parents`` would offer other lines whenever the trunk is also the best of the pool, as the
+        baseline is at the start.
+        """
+        return CampaignType.parents(self, s, campaign)
 
     def settle(self, s: Session, claim: RunClaim, end: RunEnd, submissions: Sequence[Candidate]) -> None:
         """The idea is done when a submission for it merged into the trunk, else open again, with a note.

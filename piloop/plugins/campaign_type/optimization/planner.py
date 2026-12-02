@@ -28,11 +28,12 @@ from piloop.plugins.campaign_type.kit.pool.judging import waiting
 from piloop.plugins.campaign_type.kit.runs.controller import RUNS, close_run, handed_off, wrap_up_lead
 from piloop.plugins.campaign_type.kit.runs.ids import OPEN_RUNS, RUN, RunEnd, RunStatus
 from piloop.plugins.campaign_type.kit.runs.ops import RunEndRequested, end_requested
-from piloop.plugins.campaign_type.kit.runs.stop import settle_claims
+from piloop.plugins.campaign_type.kit.runs.parents import offered, pick
+from piloop.plugins.campaign_type.kit.runs.stop import attempt, settle_claims, since_reopen
 from piloop.plugins.campaign_type.kit.runs.tables import Run, campaign_runs, run_of
 from piloop.plugins.fact_source import facts
 from piloop.plugins.fact_source.facts import Facts
-from piloop.plugins.role.contract import ImplementerRole
+from piloop.plugins.work_policy.contract import WORK_POLICIES, RoleSlots, WorkCase, planned
 
 NO_RUN_ERROR = 'an implementer needs a run; the scheduler requests them for free slots'
 
@@ -55,17 +56,6 @@ def done_by(role: RoleName) -> ColumnElement[bool]:
     with ``ideas`` from ``runs`` and scans every run of every campaign.
     """
     return func.likely(Run.role == role, type_=Boolean)
-
-
-def free_slots(s: Session, campaign: Campaign, roles: dict[RoleName, ImplementerRole], runs_left: int | None) -> int:
-    """Return the runs that ``roles`` can start now.
-
-    For each role, this is its ``max_concurrent`` minus its open runs. The sum is never more than the runs that the
-    stop rule leaves (``runs_left``).
-    """
-    open_runs = campaign_runs(campaign.id).where(Run.status.in_(OPEN_RUNS))
-    free = sum(max(role.max_concurrent - count(s, open_runs.where(done_by(name))), 0) for name, role in roles.items())
-    return max(free if runs_left is None else min(free, runs_left), 0)
 
 
 class OptimizationPlanner:
@@ -216,31 +206,56 @@ class OptimizationPlanner:
                 self._scoring[mine] = self._host.submit(partial(self._controller.score_submission, submission.id))
 
     def queue(self, s: Session, campaign: Campaign, left: Facts) -> None:
-        """Start a fresh run, and request its worker, for each free slot within the runs ``left``.
+        """Start the fresh runs that the campaign's work policy plans, and request their workers, within the runs ``left``.
 
-        A run starts from its type's base (``CampaignType.base``), with no idea: its worker claims one from the board, or proposes
-        one and claims it, and may start from another candidate then (``--base``). Each role that does runs fills its
-        own slots (``max_concurrent``), in the order of ``Roles.doing_runs``, on the next harness of its rotation that
-        is not at its cap. Nothing starts while the campaign has no baseline, or while the current evaluator has not
-        measured it, nor the best before an evaluator change (``firsts``: ``remeasure`` measures them first). Nor does a run whose session the
-        stop rule's ``hours`` would end within its wrap-up lead: its worker would be told to wrap up as it starts.
+        The work policy says how many runs each role that does runs starts (``[plugins.work_policy]``), at most its free
+        slots (``max_concurrent``): by default, one in each. A pass with no free slot asks no policy. The roles start
+        theirs in the order of ``Roles.doing_runs``, each run on the next harness of its rotation that is not at its
+        cap, and never more than the stop rule's ``runs`` leave. A run starts where the branch policy picks among what
+        its type offers (``offered``), the best by default, with no idea: its worker claims one from the board, or
+        proposes one and claims it, and may start from another candidate then (``--base``). Nothing starts while the
+        campaign has no baseline, or while the current evaluator has not measured it, nor the best before an evaluator
+        change (``firsts``: ``remeasure`` measures them first). Nor does a run whose session the stop rule's ``hours``
+        would end within its wrap-up lead: its worker would be told to wrap up as it starts.
         """
-        best = self._kind.base(s, campaign)
-        if best is None or not all(status(c, campaign.evaluator_id).settled for c in firsts(s, campaign)):
-            return
         cfg = campaign.config
         runs_left, hours_left = left.get(facts.RUNS), left.get(facts.HOURS)
-        for name, role in cfg.roles.doing_runs().items():
-            if hours_left is not None and hours_left * 3600 <= wrap_up_lead(role.timeout, role.wrap_up_lead):
-                continue
-            for _ in range(free_slots(s, campaign, {name: role}, runs_left)):
+        if runs_left is not None and runs_left <= 0:
+            return
+        if not all(status(c, campaign.evaluator_id).settled for c in firsts(s, campaign)):
+            return
+        roles = {
+            name: role
+            for name, role in cfg.roles.doing_runs().items()
+            if hours_left is None or hours_left * 3600 > wrap_up_lead(role.timeout, role.wrap_up_lead)
+        }
+        mine = {name: campaign_runs(campaign.id).where(done_by(name)) for name in roles}
+        busy = {name: count(s, mine[name].where(Run.status.in_(OPEN_RUNS))) for name in roles}
+        if all(busy[name] >= role.max_concurrent for name, role in roles.items()):
+            return  # no free slot: every plan is empty, so neither the attempts nor the pool are read
+        since = since_reopen(s, campaign)
+        slots = (
+            RoleSlots(
+                role=name,
+                slots=role.max_concurrent,
+                open=busy[name],
+                attempts=count(s, mine[name].where(attempt(), *since)),
+            )
+            for name, role in roles.items()
+        )
+        plan = planned(WORK_POLICIES.selected(cfg.plugins), WorkCase(roles=tuple(slots)))
+        if not any(plan.values()) or not (parents := offered(s, campaign, self._kind)):
+            return
+        for name, role in roles.items():
+            for _ in range(plan[name] if runs_left is None else max(min(plan[name], runs_left), 0)):
                 total_runs = count(s, campaign_runs(campaign.id).where(done_by(name)))
                 resumes = resumed_on(s, campaign.id, name, role, cfg.role_harnesses(name))
                 harness = choose_harness(cfg, name, full_harnesses(s, campaign, cfg), total_runs, resumes)
                 if harness is None:
                     break
                 model = cfg.role_models(name)[harness]
-                run = Run(campaign=campaign, role=name, base_candidate_id=best.id, harness=harness, model=model)
+                base = pick(campaign, name, total_runs, parents)
+                run = Run(campaign=campaign, role=name, base_candidate_id=base.id, harness=harness, model=model)
                 s.add(run)
                 s.flush()
                 emit(s, RunQueued(harness=harness), TargetRef(RUN, run.id), System.DAEMON)

@@ -351,7 +351,7 @@ def test_a_pure_plugin_is_installed_selected_by_config_and_answers_with_data(
         ({'best_rule': {'provider': 'min_gain'}}, 'min_gain: Field required'),
         (
             {'planner': {'provider': 'min_gain'}},
-            'plugins.planner: no capability has that name; there is best_rule, escalation, fact_source, harness, harness_choice, lineage, liveness, mcp_server, notifier, price_list, role, runtime, section, stop_rule, vcs',
+            'plugins.planner: no capability has that name; there is best_rule, branch_policy, escalation, fact_source, harness, harness_choice, lineage, liveness, mcp_server, notifier, price_list, role, runtime, section, stop_rule, vcs, work_policy',
         ),
         (
             {'best_rule': {'provider': 'baseline', 'min_gain': 2}},

@@ -1,0 +1,9 @@
+{/* WARNING: This file is auto-generated (uv run -m scripts.generate_all). Update the docstrings in `piloop/plugins/campaign_type/kit/runs/branch_policy/contract.py` if you want to change anything here. */}
+
+| Member | What it is |
+|---|---|
+| `BranchPolicy.parent(case: BranchCase) -> CandidateId` | Return the candidate of `offered` that the run starts from. |
+| `BranchPolicy.reach() -> int \| None` | How many of the offered candidates, from the first, the policy may pick, or None for any. |
+| `BranchCase.role: RoleName` | The role of the run. |
+| `BranchCase.turn: int` | How many runs of the role the campaign queued before this one. |
+| `BranchCase.offered: tuple[CandidateId, ...]` | The candidates that the run may start from, never empty: the campaign type's base first, then what else the type offers (`CampaignType.parents`). `optimization` offers the best of other lines, best first, only when its base is the best, and only those that the best rule kept or had nothing to refuse on. |

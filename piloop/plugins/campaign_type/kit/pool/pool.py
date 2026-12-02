@@ -45,6 +45,7 @@ from piloop.plugins.campaign_type.kit.evaluation.measure import (
     status,
 )
 from piloop.plugins.campaign_type.kit.evaluation.tables import Cancel, Evaluator, Measurement, read
+from piloop.plugins.campaign_type.kit.pool.best_rule.baseline import Baseline
 from piloop.plugins.campaign_type.kit.pool.best_rule.contract import BEST_RULES, Ask, BestRule, Criterion
 from piloop.plugins.campaign_type.kit.pool.tables import Answer, Judgement
 from piloop.plugins.metric import MetricRole, number
@@ -269,6 +270,8 @@ class Fold:
     """The step where the fold stops: the rule has not answered it. None when the fold reached the end."""
     error: str | None = None
     """Why the rule could not answer ``waiting`` (``Answer.UNANSWERED``), or None while nobody asked it yet."""
+    kept: frozenset[CandidateId] = frozenset()
+    """The candidates that the rule kept on the way: each was the best for a step of the fold."""
 
 
 @dataclass(frozen=True)
@@ -453,24 +456,26 @@ class Pool:
         """
         best: CandidateId | None = self.baseline
         refused: dict[CandidateId, str] = {}
+        kept: set[CandidateId] = set()
         for c in self.ready():
             if not self._asked(c, best):
                 continue
             assert best is not None  # a ready candidate's campaign has a baseline
             step = Step(c, best, self.key(c, best))
             if (found := self.answers.get((c, step.key))) is None:
-                return Fold(best, refused, step)
+                return Fold(best, refused, step, kept=frozenset(kept))
             answer, reason = found
             match answer:
                 case Answer.KEEP:
                     best = c
+                    kept.add(c)
                 case Answer.REFUSE:
                     refused[c] = reason or 'refused'
                 case Answer.UNANSWERED:
-                    return Fold(best, refused, step, reason or 'no error')
+                    return Fold(best, refused, step, reason or 'no error', frozenset(kept))
                 case never:
                     assert_never(never)
-        return Fold(best, refused)
+        return Fold(best, refused, kept=frozenset(kept))
 
     def _asked(self, c: CandidateId, best: CandidateId | None) -> bool:
         """Whether the rule decides if ``c``, which has a mean, may replace ``best``.
@@ -628,6 +633,19 @@ class Pool:
             previous_within=previous_within,
         )
 
+    def startable(self, c: CandidateId) -> bool:
+        """Whether a run may start from ``c`` without anyone naming it: a branch policy may pick it.
+
+        ``ranked`` holds every candidate that nothing refused yet, and the rule asks ``Ask.BETTER`` only about one that
+        beats the best: one that does not was never judged, and may break a guardrail. So ``c`` must be one that the
+        rule kept in the fold, under the current evaluator and table. Or the rule is the built-in ``baseline`` with
+        nothing to refuse on: no guardrail, no floor on the primary and no sealed split. piloop asks no rule here.
+        """
+        if c in self.fold.kept:
+            return True
+        primary, guardrails, sealed, _ = self.criteria()
+        return type(self.rule) is Baseline and not guardrails and primary.floor is None and sealed is None
+
     def _would_be_best(self, c: CandidateId) -> bool:
         """Whether ``c`` contends and is confirmed: only the best rule keeps it from the best."""
         return self.contends(c) and self.confirmed(c)
@@ -635,10 +653,11 @@ class Pool:
     def _n(self, c: CandidateId) -> int:
         return self.entries[c].status.scored if c in self.entries else 0
 
-    def worth_branching(self, k: int = 3) -> list[CandidateId]:
+    def worth_branching(self, k: int = 3, *, unasked: bool = False) -> list[CandidateId]:
         """The best, then the ``k`` best of ``ranked`` on other lines than the best's, one per line.
 
-        Two candidates share a line when one is an ancestor of the other.
+        Two candidates share a line when one is an ancestor of the other. With ``unasked``, only those that a run may
+        start from without anyone naming them (``startable``): what a branch policy is offered.
         """
         best = self.best()
         if best is None:
@@ -647,6 +666,8 @@ class Pool:
         for c in self.ranked:
             if len(taken) > k:
                 break
+            if unasked and not self.startable(c):
+                continue
             mine = {c, *self.line(c)}
             if not any(t in mine or c in set(self.line(t)) for t in taken):
                 taken.append(c)
@@ -745,7 +766,11 @@ def best_before(
     return found
 
 
-def branching(s: Session, campaign: Campaign, k: int = 3) -> list[str]:
+BRANCHING = 3
+"""How many other lines than the best's a worker's brief names, and a campaign offers a branch policy."""
+
+
+def branching(s: Session, campaign: Campaign, k: int = BRANCHING) -> list[str]:
     """The lines of a worker's brief that name what is worth branching from, beside the best (``worth_branching``)."""
     pool = Pool.of(s, campaign, campaign.config.all_tracks[0])
     found = pool.worth_branching(k)[1:]

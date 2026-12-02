@@ -37,8 +37,9 @@ idea#2 open → dropped: idea#1 tests the same mechanism
 
 A **run** is one implementer's session. On each free implementer slot, the daemon makes a worktree of the
 [best](/concepts/pool#the-best), writes the brief (your `brief.md`, the board and the state of the campaign), and
-starts an implementer on the next harness of `[plugins.harness] use`. The implementer first claims an open idea, or
-proposes one of its own:
+starts an implementer on the next harness of `[plugins.harness] use`. A [work policy](/plugins/rules#work-policies)
+can leave a slot whose run ended idle, and a [branch policy](/plugins/rules#branch-policies) can start a run on another
+line than the best's. The implementer first claims an open idea, or proposes one of its own:
 
 ```bash
 piloop idea claim 2

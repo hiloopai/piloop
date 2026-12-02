@@ -133,9 +133,17 @@ class CampaignType(Parameters, ABC):
     def base(self, s: Session, campaign: Campaign) -> Candidate | None:
         """The candidate that new work of ``campaign`` starts from, or None before it has one.
 
-        A queued run starts there, a claim moves a run that submitted nothing yet there, and a fork that names no version
-        starts there (``piloop campaign fork``).
+        A fork that names no version starts there (``piloop campaign fork``). A run starts where the campaign's branch
+        policy picks among ``parents``, the base first: there with the default policy.
         """
+
+    def parents(self, s: Session, campaign: Campaign) -> list[Candidate]:
+        """The candidates that a new run of ``campaign`` may start from, its ``base`` first, or none before it has one.
+
+        The campaign's branch policy picks one for each run (``[plugins.branch_policy]``). By default, the base alone:
+        a type whose work needs one base, such as a trunk, keeps this.
+        """
+        return [] if (base := self.base(s, campaign)) is None else [base]
 
     @abstractmethod
     def settle(self, s: Session, claim: RunClaim, end: RunEnd, submissions: Sequence[Candidate]) -> None:

@@ -25,6 +25,7 @@ from piloop.plugins.campaign_type.kit.pool.best_rule.contract import (
     Scores,
     Unanswered,
 )
+from piloop.plugins.campaign_type.kit.runs.branch_policy.contract import BranchCase, BranchPolicy
 from piloop.plugins.cas.contract import Cas, CasProvider, Evictable, Upkeep
 from piloop.plugins.contribution import Contributes, Contribution, Serves
 from piloop.plugins.escalation.contract import EscalationPolicy, EscalationView
@@ -46,6 +47,7 @@ from piloop.plugins.secrets.contract import SecretsProvider
 from piloop.plugins.section.contract import Rendering, Section
 from piloop.plugins.stop_rule.contract import Escalate, Go, Hold, Stop, StopCase, StopRule
 from piloop.plugins.vcs.contract import Repository, Vcs
+from piloop.plugins.work_policy.contract import RoleSlots, WorkCase, WorkPolicy
 from scripts.generate import SNIPPETS, header
 from scripts.generate.markdown import cell, lead
 
@@ -73,6 +75,10 @@ CONTRACTS: dict[str, Contract] = {
     'launch-policy': Contract((LaunchPolicy, LaunchCase, Share), '`piloop/plugins/launch_policy/contract.py`'),
     'harness-choice': Contract((HarnessChoice, HarnessCase), '`piloop/plugins/harness_choice/contract.py`'),
     'liveness': Contract((LivenessPolicy, AgentCase), '`piloop/plugins/liveness/contract.py`'),
+    'work-policy': Contract((WorkPolicy, WorkCase, RoleSlots), '`piloop/plugins/work_policy/contract.py`'),
+    'branch-policy': Contract(
+        (BranchPolicy, BranchCase), '`piloop/plugins/campaign_type/kit/runs/branch_policy/contract.py`'
+    ),
     'contribution': Contract(
         (Contributes, Contribution, Consumer, Serves), '`piloop/plugins/contribution.py` and `piloop/daemon/loop.py`'
     ),

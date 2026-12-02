@@ -31,6 +31,23 @@ class Optimization(CampaignType):
 
         return best_of(s, campaign)
 
+    def parents(self, s: Session, campaign: Campaign) -> list[Candidate]:
+        """The base, then, when the base is the best of the first track, the best of up to 3 of its other lines.
+
+        Those are the lines that the brief names (``worth_branching``) that a run may start from unasked
+        (``Pool.startable``): a candidate that the best rule never judged may break a guardrail. A subclass that moves
+        ``base`` elsewhere than the best, such as a trunk, gets its base alone, unless it overrides this too.
+        """
+        from piloop.plugins.campaign_type.kit.candidates.tables import Candidate
+        from piloop.plugins.campaign_type.kit.pool.pool import BRANCHING, Pool
+
+        if (base := self.base(s, campaign)) is None:
+            return []
+        pool = Pool.of(s, campaign, campaign.config.all_tracks[0])
+        if pool.best() != base.id:
+            return [base]
+        return [base, *(s.get_one(Candidate, c) for c in pool.worth_branching(BRANCHING, unasked=True)[1:])]
+
     def routes(self, host: RouteHost) -> Routes:
         """Its routes, and those of the components that it uses (``Serves``)."""
         from piloop.plugins.campaign_type.optimization.api import ROUTES

@@ -1,0 +1,10 @@
+{/* WARNING: This file is auto-generated (uv run -m scripts.generate_all). Update the docstrings in `piloop/plugins/work_policy/contract.py` if you want to change anything here. */}
+
+| Member | What it is |
+|---|---|
+| `WorkPolicy.plan(case: WorkCase) -> dict[RoleName, int]` | Return how many fresh runs each role starts now, at most its free slots. A role left out starts none. |
+| `WorkCase.roles: tuple[RoleSlots, ...]` | Each role that does runs and may start one now, in the order in which they fill their slots. |
+| `RoleSlots.role: RoleName` | The role's name: its `[plugins.role.<name>]` table. |
+| `RoleSlots.slots: int` | The role's `max_concurrent`. |
+| `RoleSlots.open: int` | Its runs that are queued or running. |
+| `RoleSlots.attempts: int` | Its runs queued since the campaign last opened that are open, or that ended as an attempt (`finished`, `gave_up`, `failed` or `timed_out`). A run that a cancel, a lost worker, a stall, a daemon's stop or death or a campaign stop ended, or whose agent never started to work, is no attempt. |

@@ -161,6 +161,18 @@ With `provider = "command"`:
 | `version` | string \| null | `null` | Any value. piloop asks the rule again for each case when the table changes: change it after you edit the program. |
 | `ask` | `better` \| `every` | `"better"` | Which ready candidates the program judges. `better`: each whose mean of the primary beats the best so far's. `every`: each one, so the program can keep one that ties or scores lower, such as a smaller version. With `every`, piloop confirms each candidate that completes the full panel and scores it on the sealed split: more evaluations with a noisy evaluator or a sealed split, and one call of the program for each. |
 
+### `[plugins.branch_policy]`
+
+The branch policy. Without a table: `incumbent`.
+
+With `provider = "incumbent"`, the table has no other key.
+
+With `provider = "lines"`:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `width` | integer | `2` | How many of the best lines the runs take in turn: 1 starts every run from the best, as `incumbent` does. |
+
 ### `[plugins.escalation]`
 
 The escalation policy. Without a table: `structured`.
@@ -436,6 +448,16 @@ With `provider = "git"`:
 |---|---|---|---|
 | `email` | string | `"piloop@localhost"` | The email of every commit that piloop makes or launches, whatever git's config says: a merge, `piloop init`'s, the save of what an agent left uncommitted, which its run authors, and an agent's own. Their name is `piloop`, or the agent's signature for an agent's own. A worker can have no git config. |
 
+### `[plugins.work_policy]`
+
+The work policy. Without a table: `slots`.
+
+With `provider = "slots"`:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `refill` | boolean | `true` | Whether a slot whose run ended starts another run. `false`: each slot of a role runs one attempt (a run that ends `finished`, `gave_up`, `failed` or `timed_out`), and then stays idle until the campaign is reopened. A run that was no attempt, such as a cancelled one, is replaced. |
+
 ## Harness
 
 `[plugins.harness.<name>]`: how to launch one coding agent, with which model, and how many at once.
@@ -520,7 +542,7 @@ candidate, `--base`), and its versions are scored into the pool. A new role of t
 | `wrap_up_lead` | duration | `"PT10M"` | How long before its `timeout` the daemon tells an implementer to wrap up, at most a quarter of the timeout. |
 | `end_grace` | duration | `"PT1M"` | How long after an implementer ended its run (`piloop run end`) the daemon ends it, and every process that it left: its last tool call returns first. |
 | `startup_relaunches` | integer | `2` | How many times a run is queued again with a new implementer after its implementer failed to start. Then the run fails. A failure at startup is a fault of the host or the harness, not an attempt at an idea. A run that its campaign would not launch now (paused, stopped, within its wrap-up lead, or held by the startup breaker) is not queued again: it fails at once and frees its slot. |
-| `persistent` | boolean | `false` | Each implementer works its whole `timeout`, the period of a flush to the best: it claims, asks for (`piloop escalate`) or proposes ideas as it wants, and the next run of its slot starts from the campaign type's base. It selects the End section of the built-in prompt, or a plugin role's `PERSISTENT_PROMPT`, and nothing else. |
+| `persistent` | boolean | `false` | Each implementer works its whole `timeout`, the period of a flush to the best: it claims, asks for (`piloop escalate`) or proposes ideas as it wants, and the next run of its slot starts where the campaign's branch policy picks: the best, by default. It selects the End section of the built-in prompt, or a plugin role's `PERSISTENT_PROMPT`, and nothing else. |
 
 ## Global settings: `config.toml`
 

@@ -4,6 +4,7 @@
 |---|---|---|---|
 | archive: `ARCHIVES` (`piloop.archives`) | host | `[plugins.archive] provider` in `config.toml` | `local`: `LocalArchive` |
 | best rule: `BEST_RULES` (`piloop.best_rules`) | pure | `[plugins.best_rule] provider` | `baseline`: `Baseline`<br/>`command`: `CommandRule` |
+| branch policy: `BRANCH_POLICIES` (`piloop.branch_policies`) | pure | `[plugins.branch_policy] provider` | `incumbent`: `Incumbent`<br/>`lines`: `BestLines` |
 | campaign type: `CAMPAIGN_TYPES` (`piloop.campaign_types`) | host | its name, where the configuration uses it | `accumulating`: `Accumulating`<br/>`optimization`: `Optimization` |
 | cas: `CAS` (`piloop.cas`) | host | `[plugins.cas] provider` in `config.toml` | `cached`: `Cached`<br/>`disk`: `Disk`<br/>`gcs`: `Gcs`<br/>`http`: `Http`<br/>`s3`: `S3` |
 | escalation: `ESCALATIONS` (`piloop.escalations`) | host | `[plugins.escalation] provider` | `structured`: `Structured` |
@@ -26,3 +27,4 @@
 | section: `SECTIONS` (`piloop.sections`) | host | `[plugins.section.<name>]` | `agents`: `Agents`<br/>`candidates`: `Candidates`<br/>`comments`: `Comments`<br/>`concepts`: `Concepts`<br/>`context`: `Context`<br/>`cost`: `Cost`<br/>`database`: `Database`<br/>`evaluations`: `Evaluations`<br/>`events`: `Events`<br/>`funnel`: `RunFunnel`<br/>`goal`: `Goal`<br/>`headline`: `Headline`<br/>`history`: `History`<br/>`idea_comments`: `IdeaComments`<br/>`inbox`: `Inbox`<br/>`links`: `Links`<br/>`long_jobs`: `LongJobs`<br/>`measure`: `Measure`<br/>`orchestration`: `Orchestration`<br/>`pack`: `Pack`<br/>`past_campaigns`: `PastCampaigns`<br/>`priorities`: `Priorities`<br/>`provenance`: `Provenance`<br/>`queries`: `Queries`<br/>`queue`: `Queue`<br/>`runs`: `Runs`<br/>`same_as_parent`: `SameAsParent`<br/>`scoring`: `Scoring`<br/>`search`: `Search`<br/>`tools`: `Tools`<br/>`tracks`: `Tracks`<br/>`trajectory`: `Trajectory`<br/>`workspace`: `SharedWorkspace` |
 | stop rule: `STOP_RULES` (`piloop.stop_rules`) | pure | `[plugins.stop_rule] provider` | `limits`: `Limits` |
 | vcs: `VCS` (`piloop.vcs`) | host | `[plugins.vcs] provider` | `git`: `Git` |
+| work policy: `WORK_POLICIES` (`piloop.work_policies`) | pure | `[plugins.work_policy] provider` | `slots`: `Slots` |

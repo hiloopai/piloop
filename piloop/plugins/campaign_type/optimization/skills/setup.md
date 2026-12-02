@@ -134,6 +134,9 @@ Map each answer to its keys:
   - piloop refuses a `target` in `[plugins.stop_rule]` when there are several tracks.
 - **Measurement → `evaluate`, `evaluate_timeout`.**
 - **Width → `[plugins.role.implementer] max_concurrent`.** Keep `timeout` at 3600 unless evaluations are slow.
+- **Refill and branching → `[plugins.work_policy] refill` and `[plugins.branch_policy]`.** Keep the defaults unless the
+  human asks for one wave of runs (`refill = false`) or for runs spread over the best lines (`provider = "lines"`):
+  https://piloop.autoresearch.inc/plugins/rules#work-policies.
 - **Compute on other machines (a GPU box) → a pool in `config.toml`, and `piloop worker` there:**
   https://piloop.autoresearch.inc/guides/workers.
 - **Prior art → `context`** (a top-level key). List the error analyses and evaluation reports of the repo (where the
