@@ -43,7 +43,8 @@ so far stays. A rule that asks every candidate, such as `command` with `ask = "e
 
 piloop stores each answer of the rule, in the table `judgements`, and asks the rule once for each case. A remeasure,
 an exclusion or a change of `[plugins.best_rule]` makes new cases, and the daemon asks the rule again on its next pass.
-Until it answers, the best stays where it is.
+Until it answers, the best stays where it is, and no new run starts: a run starts from the best that the rule judged.
+A rule that cannot answer holds no run.
 
 The default rule, `baseline`, refuses a candidate when:
 

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from piloop.actor import System
 from piloop.campaign.campaigns import sync
+from piloop.campaign.stop import left
 from piloop.config import ConfigError
 from piloop.db.events import emit, in_order
 from piloop.db.models import Campaign, Comment
@@ -33,6 +34,7 @@ from piloop.plugins.campaign_type.kit.candidates.tables import Candidate
 from piloop.plugins.campaign_type.kit.evaluation import submissions
 from piloop.plugins.campaign_type.kit.evaluation.submissions import tell_scores
 from piloop.plugins.campaign_type.kit.evaluation.tables import Measurement
+from piloop.plugins.campaign_type.kit.pool.judging import waiting
 from piloop.plugins.campaign_type.kit.pool.scored import CandidateScored
 from piloop.plugins.campaign_type.kit.runs.controller import Measuring, close_run
 from piloop.plugins.campaign_type.kit.runs.ids import RunEnd, RunId
@@ -376,3 +378,31 @@ def test_the_merge_job_measures_the_trunk_then_the_merge_decides_it_and_never_ra
             done.set_result(None)
     assert told(db, held).endswith('. Why: the trunk has its work already')
     assert batch_of(db, campaign) is None, 'nothing waits'
+
+
+def test_a_run_starts_from_the_trunk_while_a_case_waits_for_the_best_rule(
+    db: Database, tmp_path: Path, runtime: ScriptRuntime
+) -> None:
+    """The merge job moves the trunk, not the best rule: a case that waits for the rule holds no run."""
+    campaign = fresh(db, tmp_path, 'judging')
+
+    def submit(body: Callable[[], None]) -> Future[None]:
+        return Future()
+
+    planner = AccumulatingPlanner(
+        TypeHost(Tracer(None), tmp_path, controller(db, runtime, tmp_path), submit), Accumulating()
+    )
+    with db.session() as s:
+        row = s.get_one(Campaign, campaign.id)
+        trunk = head(s, row)
+        assert trunk is not None
+        other = Candidate(campaign_id=row.id, parent_id=trunk.id, tree_sha='o', revision='o', origin=Origin.RUN)
+        s.add(other)
+        s.flush()
+        s.add(Measurement(candidate_id=other.id, evaluator_id=row.evaluator_id, metrics={'score': 99, 'size': 1}))
+        s.flush()
+        assert waiting(s, row, first=True) is not None, 'the rule has not judged it'
+        planner.queue(s, row, left(s, row, row.config))
+        bases = s.scalars(select(Run.base_candidate_id)).all()
+        assert bases and set(bases) == {trunk.id}
+        s.rollback()

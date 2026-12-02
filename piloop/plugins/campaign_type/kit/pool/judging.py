@@ -26,22 +26,25 @@ from piloop.plugins.campaign_type.kit.pool.tables import Answer, Judgement
 from piloop.plugins.cas.contract import Cas
 
 
-def pools(s: Session, campaign: Campaign) -> list[Pool]:
+def pools(s: Session, campaign: Campaign, *, first: bool = False) -> list[Pool]:
     """The pools whose best the campaign reads.
 
     Each track's under the current evaluator, then the first track's under the evaluator before it: its best is
-    ``carried``.
+    ``carried``. With ``first``, the first track's alone: where a new run of an ``optimization`` campaign starts.
     """
     tracks = campaign.config.all_tracks
-    found = [Pool.of(s, campaign, t) for t in tracks]
+    found = [Pool.of(s, campaign, t) for t in (tracks[:1] if first else tracks)]
     if (old := before(s, campaign)) is not None:
         found.append(Pool.of(s, campaign, tracks[0], old))
     return found
 
 
-def waiting(s: Session, campaign: Campaign) -> tuple[Pool, Step] | None:
-    """The first step that a fold of the campaign waits at and that nobody asked the rule yet, with its pool, or None."""
-    for pool in pools(s, campaign):
+def waiting(s: Session, campaign: Campaign, *, first: bool = False) -> tuple[Pool, Step] | None:
+    """The first step that a fold of the campaign waits at and that nobody asked the rule yet, with its pool, or None.
+
+    With ``first``, only a step of the first track's pools (``pools``).
+    """
+    for pool in pools(s, campaign, first=first):
         fold = pool.fold
         if fold.waiting is not None and fold.error is None:
             return pool, fold.waiting

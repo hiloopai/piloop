@@ -95,7 +95,10 @@ class Planner(Protocol):
         ...
 
     def take(self, s: Session, agent_session: AgentSession, full: set[str]) -> Take | CannotLaunch:
-        """Whether a requested agent of a role that does its work launches now. ``full``: the harnesses at their caps."""
+        """Whether a requested agent of a role that does its work launches now.
+
+        ``full``: the harnesses whose live agents fill their caps. The requested agents, this one too, do not count.
+        """
         ...
 
     def fail_open(self, s: Session, end: RunEnd, *, reaped: bool, sparing: Collection[AgentSessionId]) -> None:

@@ -806,7 +806,8 @@ class RunController:
         (``_confirm``), and a run's worker hears where its candidate stands (``CandidateScored``). A confirmed candidate
         that the sealed split is due to score (``Pool.seal_due``) is only scored there. The baseline is scored there
         alongside its visible evaluations. A baseline that fails and never measured pauses its campaign
-        (``hold_on_failed_baseline``).
+        (``hold_on_failed_baseline``). The best rule judges what the measurement changed before the thread ends
+        (``judge``), also after the baseline's: the next pass then queues runs from the best that it judged.
         """
         with self._db.session() as s:
             candidate = s.get_one(Candidate, candidate_id)
@@ -882,6 +883,8 @@ class RunController:
                 measured_now.origin = Origin.RUN
             first = measured_now.origin is Origin.BASELINE
             s.commit()
+        if first:  # a new score of the baseline is a new case for each candidate that the rule compares with it
+            self.judge(campaign_id)
         if first or self._confirm(run_id, candidate_id, eval_dir) is not Measuring.MEASURED:
             return
         self.judge(campaign_id)
@@ -1065,16 +1068,18 @@ class RunController:
             halted = [h for f in sealing if (h := f.result()) is Measuring.STOPPED]
         return Measuring.STOPPED if halted else ended
 
-    def judge(self, campaign_id: CampaignId) -> None:
+    def judge(self, campaign_id: CampaignId) -> bool:
         """Ask the best rule each case that the best of a track of the campaign waits for (``judging.judge``).
 
-        Never raises: a failure goes into the span, and the next pass asks again.
+        Never raises: a failure goes into the span, and the next pass asks again. Returns False after a failure.
         """
         with self._tracer.span('piloop.judge', campaign=campaign_id) as span, self._judging[campaign_id]:
             try:
                 judging.judge(self._db, self.cas, campaign_id)
             except Exception as e:  # the thread's last frame: what failed goes into the span, never lost
                 span.error(e)
+                return False
+            return True
 
     def _scored(self, candidate_id: CandidateId, upto: MeasurementId | None) -> None:
         """Record where a candidate stands now (``CandidateScored``): its run's worker hears it.

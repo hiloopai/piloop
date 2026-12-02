@@ -38,6 +38,10 @@ class AccumulatingPlanner(OptimizationPlanner):
         self._tracer.event('trunk.merge', campaign=campaign.name)
         self._merging[campaign.id] = self._host.submit(partial(self.merge, campaign.id))
 
+    def _waits_for_judge(self, s: Session, campaign: Campaign) -> bool:
+        """Never: a run starts from the trunk, which the merge job moves, not the best rule."""
+        return False
+
     def in_flight(self) -> dict[str, Future[None]]:
         """The scoring in flight, and each campaign's merge job."""
         self._merging = {c: f for c, f in self._merging.items() if not f.done()}

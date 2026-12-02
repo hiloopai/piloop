@@ -67,7 +67,17 @@ from piloop.db.models import (
 from piloop.db.requests import answer, pending
 from piloop.db.session import Database
 from piloop.db.triggers import DAEMON_ACTOR
-from piloop.ids import AgentSessionId, CampaignStatus, CommentId, Ending, Revision, RoleName, TargetKind, TargetRef
+from piloop.ids import (
+    AgentSessionId,
+    CampaignId,
+    CampaignStatus,
+    CommentId,
+    Ending,
+    Revision,
+    RoleName,
+    TargetKind,
+    TargetRef,
+)
 from piloop.otel import Tracer
 from piloop.plugins import host as plugins
 from piloop.plugins.campaign_type.consumers import BREAKER_HOLDS
@@ -83,6 +93,7 @@ from piloop.plugins.campaign_type.kit.evaluation.jobs import EVALUATION
 from piloop.plugins.campaign_type.kit.evaluation.measure import RemeasureRequested, current_evaluator, request_remeasure
 from piloop.plugins.campaign_type.kit.evaluation.submissions import record, submit, submitted
 from piloop.plugins.campaign_type.kit.evaluation.tables import Evaluation, Measurement
+from piloop.plugins.campaign_type.kit.pool import judging
 from piloop.plugins.campaign_type.kit.pool.due import due
 from piloop.plugins.campaign_type.kit.pool.pool import best_of
 from piloop.plugins.campaign_type.kit.pool.scored import CandidateScored
@@ -92,6 +103,7 @@ from piloop.plugins.campaign_type.kit.runs.ops import RunEndRequested, end_run, 
 from piloop.plugins.campaign_type.kit.runs.stop import runs, settle_claims
 from piloop.plugins.campaign_type.kit.runs.tables import Run, RunClaim, latest_agent_session, run_of
 from piloop.plugins.campaign_type.optimization.planner import OptimizationPlanner, RunQueued
+from piloop.plugins.cas.contract import Cas
 from piloop.plugins.contribution import Leaving
 from piloop.plugins.executor.contract import AGENT, AgentKey, Capacity, Prompt
 from piloop.plugins.executor.workers import Workers
@@ -704,6 +716,74 @@ def test_a_requested_worker_whose_harness_reached_its_cap_since_its_run_was_queu
         assert campaigns_of(scheduler)._planner(s.get_one(Campaign, campaign.id)).take(s, worker, set()) is Take.LAUNCH
 
 
+def taken(db: Database, scheduler: Scheduler, campaign: Campaign) -> list[AgentSessionId]:
+    """Take the campaign's requested agents, as the pass's launches do (``_take``), and return those it took."""
+    with db.session() as s:
+        p = s.get_one(Campaign, campaign.id)
+        found = campaigns_of(scheduler)._take(s, p, CampaignConfig.model_validate(p.config), utcnow())
+        s.commit()
+    return [w for w, _ in found]
+
+
+@pytest.mark.parametrize(('cap', 'slots'), [(1, 1), (2, 4), (4, 4)])
+def test_the_queued_runs_of_a_capped_harness_launch_up_to_its_cap(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path, cap: int, slots: int
+) -> None:
+    """A queued run's implementer holds its harness's place, but does not count against the cap that it waits on."""
+    harness = {'use': ['script'], 'script': {'model': 'm', 'max_concurrent': cap}}
+    set_config(db, campaign, plugins={'harness': harness, 'role': {'implementer': {'max_concurrent': slots}}})
+    scheduler = make_scheduler(db, runtime, tmp_path, claims=False)
+    assert len(queued_runs(db, scheduler, campaign)) == cap, 'the harness is at its cap: no more runs queue'
+    assert taken(db, scheduler, campaign) == list(range(1, cap + 1)), 'each queued run launches'
+    assert len(queued_runs(db, scheduler, campaign)) == cap, 'the live agents fill the cap: no more runs queue'
+    assert taken(db, scheduler, campaign) == []
+
+
+def test_runs_queued_beyond_a_lowered_cap_launch_up_to_it_and_the_rest_wait_their_turn_before_a_sweep(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
+) -> None:
+    """Live agents fill the cap, and the queued runs keep their places, oldest first: a sweep waits behind them."""
+    implementers = {'implementer': {'max_concurrent': 4}}
+    set_config(db, campaign, plugins={'harness': {'use': ['script'], 'script': {'model': 'm'}}, 'role': implementers})
+    scheduler = make_scheduler(db, runtime, tmp_path, claims=False)
+    assert len(queued_runs(db, scheduler, campaign)) == 4
+    capped = {'use': ['script'], 'script': {'model': 'm', 'max_concurrent': 2}}
+    set_config(db, campaign, plugins={'harness': capped, 'role': implementers})
+    sweep = request_auditor(db, campaign)
+
+    assert taken(db, scheduler, campaign) == [1, 2], 'the oldest two fill the cap'
+    assert taken(db, scheduler, campaign) == [], 'the other two wait, and the sweep behind them'
+
+    def end(agent_session_id: int) -> None:
+        with db.session() as s:
+            ended = s.get_one(AgentSession, agent_session_id)
+            ended.state, ended.ended_at = AgentSessionState.EXITED, utcnow()
+            s.commit()
+
+    end(1)
+    assert taken(db, scheduler, campaign) == [3], 'a free place goes to the next queued run'
+    end(2)
+    assert taken(db, scheduler, campaign) == [4], 'the last queued run goes first: the sweep waits'
+    end(3)
+    assert taken(db, scheduler, campaign) == [sweep], 'then the sweep takes the place that is free'
+    with db.session() as s:
+        assert s.get_one(AgentSession, sweep).harness == 'script'
+
+
+def test_queued_runs_on_two_capped_harnesses_of_a_rotation_all_launch(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
+) -> None:
+    harness = {
+        'use': ['script', 'pi'],
+        'script': {'model': 'm', 'max_concurrent': 1},
+        'pi': {'model': 'p', 'max_concurrent': 1},
+    }
+    set_config(db, campaign, plugins={'harness': harness, 'role': {'implementer': {'max_concurrent': 4}}})
+    scheduler = make_scheduler(db, runtime, tmp_path, claims=False)
+    assert [r.harness for r in queued_runs(db, scheduler, campaign)] == ['script', 'pi']
+    assert taken(db, scheduler, campaign) == [1, 2]
+
+
 def test_a_sweep_passes_over_a_harness_at_its_cap_and_a_pinned_one_stays_requested(
     db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
 ) -> None:
@@ -762,6 +842,94 @@ def test_a_run_starts_from_the_best_as_of_its_start_not_as_of_the_idea(
         assert (s.get_one(Run, 1).claims[0].idea_id, s.get_one(Run, 1).base_candidate_id) == (idea, 2)
 
 
+def remeasured_then_queued(db: Database, scheduler: Scheduler, campaign: Campaign) -> list[tuple[RunId, CandidateId]]:
+    """Run the campaign's remeasures, then its queue, in one session as the daemon's pass does; every run and its base."""
+    with db.session() as s:
+        p = s.get_one(Campaign, campaign.id)
+        planner = campaigns_of(scheduler)._planner(p)
+        planner.remeasure(s, p)
+        planner.queue(s, p, left(s, p, p.config))
+        s.commit()
+    with db.session() as s:
+        return [(r.id, r.base_candidate_id) for r in s.scalars(select(Run).order_by(Run.id))]
+
+
+def better_by_hand(db: Database, campaign: Campaign) -> CandidateId:
+    """Add a candidate that beats the baseline, by hand: the best waits for the best rule's answer."""
+    with db.session() as s:
+        candidate = Candidate(campaign_id=campaign.id, tree_sha='b', revision='b')
+        s.add(candidate)
+        s.flush()
+        s.add(Measurement(candidate_id=candidate.id, evaluator_id=1, metrics={'score': 9, 'size': 9}))
+        s.commit()
+        return candidate.id
+
+
+def test_no_run_queues_on_the_best_before_the_best_rule_judged_a_new_one(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run queued while the judge asks the rule would start from the best before its answer: it waits for the answer.
+
+    The pass that starts the judge queues nothing, and the judge's end wakes the pass that does.
+    """
+    set_config(db, campaign, plugins={'role': {'implementer': {'max_concurrent': 1}}})
+    scheduler = make_scheduler(db, runtime, tmp_path, claims=False)
+    planner = campaigns_of(scheduler)._types[OPTIMIZATION]
+    assert isinstance(planner, OptimizationPlanner)
+    controller = planner._controller
+    gate = Gate()
+    monkeypatch.setattr(controller, 'judge', gate.wrap(controller.judge))
+    better = better_by_hand(db, campaign)
+
+    assert remeasured_then_queued(db, scheduler, campaign) == [], 'the rule has not answered: no run starts yet'
+    assert gate.entered.wait(SETTLE), 'the pass started the judge'
+    gate.release.set()
+    scheduler.wait(SETTLE)
+    with db.session() as s:
+        best = best_of(s, s.get_one(Campaign, campaign.id))
+        assert best is not None and best.id == better, 'the rule kept it'
+    assert remeasured_then_queued(db, scheduler, campaign) == [(1, better)], 'the run starts from the best it kept'
+
+
+def test_a_judge_that_fails_holds_the_runs_for_one_pass_and_the_rule_is_asked_again(
+    db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A judge that fails leaves its case waiting: the runs start from the best before it, and never wait for ever.
+
+    Each pass asks the rule again, and once a judge ends without a failure, the runs wait for the rule again.
+    """
+    set_config(db, campaign, plugins={'role': {'implementer': {'max_concurrent': 1}}})
+    scheduler = make_scheduler(db, runtime, tmp_path, claims=False)
+    planner = campaigns_of(scheduler)._types[OPTIMIZATION]
+    assert isinstance(planner, OptimizationPlanner)
+    asked: list[CampaignId] = []
+    real = judging.judge
+
+    def fails_twice(db: Database, cas: Cas, campaign_id: CampaignId) -> None:
+        asked.append(campaign_id)
+        if len(asked) > 2:
+            return real(db, cas, campaign_id)
+        raise OperationalError('judge', {}, Exception('disk I/O error'))
+
+    gate = Gate()
+    monkeypatch.setattr(judging, 'judge', gate.wrap(fails_twice))
+    better = better_by_hand(db, campaign)
+
+    assert remeasured_then_queued(db, scheduler, campaign) == [], 'the judge has not answered yet'
+    gate.release.set()
+    scheduler.wait(SETTLE)
+    assert remeasured_then_queued(db, scheduler, campaign) == [(1, 1)], 'it failed: the run starts from the baseline'
+    scheduler.wait(SETTLE)
+    assert campaign.id in planner._failed
+    assert remeasured_then_queued(db, scheduler, campaign) == [(1, 1)], 'no free slot'
+    scheduler.wait(SETTLE)
+    assert asked == [campaign.id] * 3, 'each pass asks the rule again'
+    assert campaign.id not in planner._failed, 'it answered: the runs wait for the rule again'
+    with db.session() as s:
+        best = best_of(s, s.get_one(Campaign, campaign.id))
+        assert best is not None and best.id == better
+
+
 @pytest.mark.usefixtures('submitting')
 def test_a_held_idea_waits_for_every_prerequisite_then_starts_from_the_best(
     db: Database, campaign: Campaign, runtime: ScriptRuntime, tmp_path: Path
@@ -792,6 +960,7 @@ def test_a_held_idea_waits_for_every_prerequisite_then_starts_from_the_best(
         s.flush()
         s.add(Measurement(candidate_id=4, evaluator_id=1, metrics={'score': 9, 'size': 9}))
         s.commit()
+    judged(db, campaign.id)  # as the daemon's pass does after a row by hand: no run starts before the rule's answer
 
     assert run_all(scheduler) == [3]
     settle(scheduler, db)
@@ -1754,6 +1923,7 @@ def test_after_a_new_evaluator_runs_start_once_the_baseline_and_the_carried_best
             s.add(Measurement(candidate_id=candidate, evaluator_id=new, metrics={'score': value, 'size': 1.0}))
         s.commit()
         assert due(s, proj) == [], 'the baseline and the carried best have scores: the older one waits for an ask'
+    judged(db, campaign.id)  # as the daemon's pass does after a row by hand: no run starts before the rule's answer
     (free,) = add_ideas(db, campaign, 'free')
     assert run_all(sched) == [3], 'the baseline and the carried best have scores'
     with db.session() as s:

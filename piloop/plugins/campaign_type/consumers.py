@@ -531,7 +531,9 @@ class Campaigns:
         A run role's row without a run is refused.
 
         The harness of an agent without a run is chosen here, by the campaign's harness choice (``choose_harness``), never
-        a harness at its cap (``full_harnesses``). One pinned to such a harness stays requested. A run's harness was chosen when it was queued.
+        a harness at its cap (``full_harnesses``), where the implementers of queued runs hold their places. One pinned to
+        such a harness stays requested. A run's harness was chosen when it was queued: its implementer launches while
+        the live agents on that harness are fewer than its cap, oldest first, and waits otherwise.
         A request for a role that ``piloop.toml`` no longer has is refused, and its queued run fails
         (``RunEnd.ROLE_REMOVED``), so that its idea goes back to the queue.
 
@@ -552,7 +554,7 @@ class Campaigns:
         for agent_session in s.scalars(unknown):
             close(s, agent_session, f'no [plugins.role.{agent_session.kind}] in piloop.toml', self._tracer)
             self._planner(campaign).ended(s, agent_session, RunEnd.ROLE_REMOVED)
-        full = full_harnesses(s, campaign, cfg)
+        full, busy = full_harnesses(s, campaign, cfg), full_harnesses(s, campaign, cfg, queued=False)
         for kind, rc in all_roles.items():
             if roles is not None and kind not in roles:
                 continue
@@ -569,7 +571,7 @@ class Campaigns:
                 if most is not None and len(taken) >= most:
                     return taken
                 if isinstance(rc, ImplementerRole):
-                    taking = self._planner(campaign).take(s, agent_session, full)
+                    taking = self._planner(campaign).take(s, agent_session, busy)
                     match taking:
                         case CannotLaunch(reason=reason):
                             close(s, agent_session, reason, self._tracer)
@@ -593,7 +595,7 @@ class Campaigns:
                     agent_session.harness = harness
                 transition(s, AGENT_SESSION_STATES, agent_session.id, AgentSessionState.STARTING, None, System.DAEMON)
                 taken.append((agent_session.id, run_of(agent_session)))
-                full = full_harnesses(s, campaign, cfg)
+                full, busy = full_harnesses(s, campaign, cfg), full_harnesses(s, campaign, cfg, queued=False)
         return taken
 
     def _end_relaunches(self, s: Session, campaign: Campaign) -> None:

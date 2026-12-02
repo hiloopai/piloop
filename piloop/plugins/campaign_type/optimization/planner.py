@@ -71,6 +71,8 @@ class OptimizationPlanner:
         """Scoring outside an implementer: a run's resumed scoring by run id, or a campaign's re-measure by campaign id."""
         self._judges: dict[CampaignId, Future[None]] = {}
         """The best rule at work for a campaign (``RunController.judge``), by campaign id."""
+        self._failed: set[CampaignId] = set()
+        """The campaigns whose last judge failed (``_judge``): their runs do not wait for the best rule."""
 
     def drain(self, s: Session, campaign: Campaign) -> None:
         """Fail the campaign's queued runs at its stop: their requested implementers are closed by the pass."""
@@ -84,7 +86,10 @@ class OptimizationPlanner:
             self._fail_run(s, s.get_one(Run, run_of(agent_session)), end)
 
     def take(self, s: Session, agent_session: AgentSession, full: set[str]) -> Take | CannotLaunch:
-        """Whether a requested implementer launches now: one without a run is refused, and one at its harness's cap waits."""
+        """Whether a requested implementer launches now: one without a run is refused, and one at its cap waits.
+
+        ``full`` counts the live agents of each harness alone: the queued implementers do not fill the cap they wait on.
+        """
         if run_of(agent_session) is None:
             return CannotLaunch(NO_RUN_ERROR)
         return Take.WAIT if agent_session.harness in full else Take.LAUNCH
@@ -188,12 +193,33 @@ class OptimizationPlanner:
             return
         self._score_submissions(s, campaign, held_tasks)
         if ((judge := self._judges.get(campaign.id)) is None or judge.done()) and waiting(s, campaign) is not None:
-            self._judges[campaign.id] = self._host.submit(partial(self._controller.judge, campaign.id))
+            self._judges[campaign.id] = self._host.submit(partial(self._judge, campaign.id))
         key = (TargetKind.CAMPAIGN, campaign.id)
         if ((busy := self._scoring.get(key)) is not None and not busy.done()) or not (todo := due(s, campaign)):
             return
         self._tracer.event('candidate.remeasure', campaign=campaign.name, candidate=todo[0].id, left=len(todo))
         self._scoring[key] = self._host.submit(partial(self._controller.remeasure, todo[0].id))
+
+    def _judge(self, campaign_id: CampaignId) -> None:
+        """Ask the best rule each case that the campaign's folds wait for (``RunController.judge``).
+
+        A judge that fails leaves its case waiting: until a judge ends without a failure, runs do not wait for the rule
+        (``_failed``), or a rule that keeps failing would hold every run.
+        """
+        if self._controller.judge(campaign_id):
+            self._failed.discard(campaign_id)
+        else:
+            self._failed.add(campaign_id)
+
+    def _waits_for_judge(self, s: Session, campaign: Campaign) -> bool:
+        """Whether the best that a new run starts from waits for the best rule: then no run is queued.
+
+        A fold of the first track waits at a case that nobody asked the rule yet (``waiting``): a run queued before the
+        rule's answer would start from the best before it. ``remeasure`` started a judge for it, and the judge's end
+        wakes the next pass. After a judge that failed, no run waits: the runs start from the best before the case,
+        while each pass asks the rule again.
+        """
+        return campaign.id not in self._failed and waiting(s, campaign, first=True) is not None
 
     def _score_submissions(self, s: Session, campaign: Campaign, held_tasks: Collection[str]) -> None:
         """Score each submission that waits for its score at once, on a thread of its own (``score_submission``)."""
@@ -215,8 +241,9 @@ class OptimizationPlanner:
         its type offers (``offered``), the best by default, with no idea: its worker claims one from the board, or
         proposes one and claims it, and may start from another candidate then (``--base``). Nothing starts while the
         campaign has no baseline, or while the current evaluator has not measured it, nor the best before an evaluator
-        change (``firsts``: ``remeasure`` measures them first). Nor does a run whose session the stop rule's ``hours``
-        would end within its wrap-up lead: its worker would be told to wrap up as it starts.
+        change (``firsts``: ``remeasure`` measures them first), nor while the best waits for the best rule's answer
+        (``_waits_for_judge``). Nor does a run whose session the stop rule's ``hours`` would end within its wrap-up
+        lead: its worker would be told to wrap up as it starts.
         """
         cfg = campaign.config
         runs_left, hours_left = left.get(facts.RUNS), left.get(facts.HOURS)
@@ -233,6 +260,8 @@ class OptimizationPlanner:
         busy = {name: count(s, mine[name].where(Run.status.in_(OPEN_RUNS))) for name in roles}
         if all(busy[name] >= role.max_concurrent for name, role in roles.items()):
             return  # no free slot: every plan is empty, so neither the attempts nor the pool are read
+        if self._waits_for_judge(s, campaign):
+            return
         since = since_reopen(s, campaign)
         slots = (
             RoleSlots(

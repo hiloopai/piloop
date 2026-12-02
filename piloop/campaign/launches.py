@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import assert_never
 
-from sqlalchemy import func, select, true
+from sqlalchemy import false, func, select, true
 from sqlalchemy.orm import Session
 
 from piloop.agents.refill import usage_of
@@ -124,18 +124,20 @@ def close(s: Session, agent_session: AgentSession, error: str, tracer: Tracer) -
         tracer.event('agent_session.usage_unknown', agent_session=agent_session.id, error=str(found))
 
 
-def full_harnesses(s: Session, campaign: Campaign, cfg: CampaignConfig) -> set[str]:
+def full_harnesses(s: Session, campaign: Campaign, cfg: CampaignConfig, *, queued: bool = True) -> set[str]:
     """Return the harnesses at their ``max_concurrent`` cap, counting live agents and the implementers of queued runs.
 
-    A queued run's harness was chosen when it was queued (``_enqueue``), so its requested implementer holds its place.
-    A requested sweep gets its harness only when it is taken (``_take``).
+    A queued run's harness was chosen when it was queued (``Planner.queue``), so its requested implementer holds its
+    place: no other run is queued on it, and no sweep takes it. A requested sweep gets its harness only when it is
+    taken (``_take``). Without ``queued``, live agents alone: whether a queued run's implementer launches now. The
+    queued implementers do not count against the cap that they wait on, or none of them would ever launch.
     """
     if not (caps := cfg.harness_caps):
         return set()
-    queued = (AgentSession.state == AgentSessionState.REQUESTED) & AgentSession.kind.in_(cfg.roles.doing_runs())
+    waiting = (AgentSession.state == AgentSessionState.REQUESTED) & AgentSession.kind.in_(cfg.roles.doing_runs())
     on = select(AgentSession.harness).where(
         AgentSession.campaign_id == campaign.id,
-        AgentSession.state.in_(LIVE) | queued,
+        AgentSession.state.in_(LIVE) | (waiting if queued else false()),
         AgentSession.harness.in_(caps),
     )
     agents = Counter(s.scalars(on))
