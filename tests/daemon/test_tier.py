@@ -68,6 +68,11 @@ def api_processes(pid: int) -> list[psutil.Process]:
     return [p for p in psutil.Process(pid).children() if tier in p.cmdline()]
 
 
+def http_servers() -> set[threading.Thread]:
+    """The threads of this process that serve HTTP (``piloop.net.server.Server``)."""
+    return {t for t in threading.enumerate() if t.name == 'piloop-server'}
+
+
 def serving(daemon: Daemon, checks: Callable[[], None]) -> None:
     """Serve ``daemon`` in this thread, the main one, while ``checks`` run in another; then stop it as SIGTERM does."""
     failed: list[BaseException] = []
@@ -91,6 +96,7 @@ def test_api_processes_serve_on_the_daemon_s_sockets_wake_on_its_commits_and_one
 ) -> None:
     """The daemon serves no HTTP itself. Its term answers, whichever API process serves the call, and a commit of the
     daemon wakes a long-poll that waits in an API process (its doorbell)."""
+    before = http_servers()  # a test before it in this process may have left the server threads of its daemon
     daemon = Daemon(cfg, listen=Address(host='127.0.0.1', port=0))
     campaign = register(daemon.db, campaign_path)
     ran: list[int] = []
@@ -102,7 +108,7 @@ def test_api_processes_serve_on_the_daemon_s_sockets_wake_on_its_commits_and_one
         first = processes.pids()
         ran.extend(first)
         assert len(first) == 2 and os.getpid() not in first
-        assert not any(t.name == 'piloop-server' for t in threading.enumerate()), 'the daemon serves no HTTP itself'
+        assert http_servers() <= before, 'the daemon serves no HTTP itself'
         with on_socket(cfg) as http:
             status = http.get('/v1/status').json()
         assert status['daemon']['pid'] == os.getpid(), 'the daemon of the term answers'
