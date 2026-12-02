@@ -53,7 +53,7 @@ from piloop.db import feed as db_feed, session, sql
 from piloop.db.events import emit, has
 from piloop.db.models import ENDED, AgentSession, AgentSessionState, Campaign, Comment, Event, utcnow
 from piloop.db.schema import CORE
-from piloop.db.session import Database, alembic_config, described, heads, migrate
+from piloop.db.session import Database, alembic_config, described, heads, migrate, stamps
 from piloop.db.triggers.changelog import CampaignConfigChanged, CampaignStatusChanged
 from piloop.ids import CampaignId, CampaignStatus, CommentId, CommentKind, Ending, TargetKind, TargetRef
 from piloop.plugins import host
@@ -95,7 +95,7 @@ from tests.conftest import (
 from tests.daemon.test_run_controller import set_config
 from tests.daemon.test_serve import alive, piloop as serve_piloop
 from tests.daemon.test_submissions import commit, running, worktree
-from tests.db.test_migrations import TOO_OLD, alembic, at_floor
+from tests.db.test_migrations import FLOOR_CHAIN, FLOOR_HEAD, TOO_OLD, alembic, at_floor
 from tests.test_lease import Recorder
 from tests.usage.test_usage import SAID_SESSIONS
 
@@ -104,6 +104,10 @@ HEAD = ScriptDirectory.from_config(alembic(Path('unused.db'))).get_current_head(
 HEADS = described(heads())
 """Every chain's revision that every command migrates to, as the commands print them."""
 PLUGINS = {name: head for name, head in heads().items() if name != CORE}
+FLOOR = f'{FLOOR_CHAIN} {FLOOR_HEAD}'
+"""The chain that ``at_floor`` takes back, at the floor's head, as the commands print it: core's head is the floor's."""
+MIGRATED = f'{FLOOR} → {heads()[FLOOR_CHAIN]}'
+"""What ``piloop migrate`` prints that it moved, from ``at_floor``."""
 FIRST = ', '.join(f'{name} none → {head}' for name, head in PLUGINS.items())
 """The first migration of every plugin's chain, as ``piloop migrate`` prints it. A database that a test downgrades
 keeps the plugins at their heads."""
@@ -2036,14 +2040,14 @@ def test_migrate_backs_up_the_database_first_and_says_where(out, monkeypatch: py
     database = common.settings.home / 'piloop.db'
     at_floor(database)
     run_cli(['migrate'])
-    [backup] = database.parent.glob('piloop.db.bak-0088-*')
-    assert out().strip() == f'schema: core 0088 → {HEAD}; backup of core 0088: {backup}'
+    [backup] = database.parent.glob(f'piloop.db.bak-{HEAD}-*')
+    assert out().strip() == f'schema: {MIGRATED}; backup of core {HEAD}: {backup}'
     run_cli(['migrate'])
     assert out().strip() == f'schema: {HEADS}, current; the newest backup: {backup}'
     at_floor(database)
     monkeypatch.setattr(common, 'settings', common.settings.model_copy(update={'migration_backups': 0}))
     run_cli(['migrate'])
-    assert out().strip() == f'schema: core 0088 → {HEAD}; no backup (migration_backups = 0)'
+    assert out().strip() == f'schema: {MIGRATED}; no backup (migration_backups = 0)'
 
 
 def test_migrate_prints_a_backup_path_wider_than_the_console_on_one_line(out, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2055,8 +2059,8 @@ def test_migrate_prints_a_backup_path_wider_than_the_console_on_one_line(out, mo
     monkeypatch.setattr(common, 'settings', common.settings.model_copy(update={'home': home}))
     at_floor(home / 'piloop.db')
     run_cli(['migrate'])
-    [backup] = home.glob('piloop.db.bak-0088-*')
-    assert out().strip() == f'schema: core 0088 → {HEAD}; backup of core 0088: {backup}'
+    [backup] = home.glob(f'piloop.db.bak-{HEAD}-*')
+    assert out().strip() == f'schema: {MIGRATED}; backup of core {HEAD}: {backup}'
     run_cli(['migrate'])
     assert out().strip() == f'schema: {HEADS}, current; the newest backup: {backup}'
 
@@ -2409,9 +2413,8 @@ def test_restart_and_upgrade_keep_the_daemon_running_when_the_code_would_not_sta
     reaper.join()
 
 
-def revision_of(database: Path) -> str:
-    with closing(sqlite3.connect(database)) as con:
-        return con.execute('SELECT version_num FROM alembic_version').fetchone()[0]
+def revision_of(database: Path, chain: str = CORE) -> str:
+    return stamps(database)[chain]
 
 
 def test_an_in_place_restart_holds_the_lock_itself_and_migrates() -> None:
@@ -2427,21 +2430,21 @@ def test_an_in_place_restart_holds_the_lock_itself_and_migrates() -> None:
         )
     finally:
         os.close(fd)
-    assert revision_of(database) == HEAD
+    assert stamps(database) == heads()
 
 
 def test_a_daemon_takes_the_lock_before_it_migrates_so_it_never_migrates_under_another() -> None:
     """The migration ran before the lock: a second ``piloop serve`` changed the schema of the daemon that runs."""
     database = common.settings.home / 'piloop.db'
     at_floor(database)
-    floor = revision_of(database)
+    floor = revision_of(database, FLOOR_CHAIN)
     fd = acquire(common.settings)  # another daemon: a lock on another open file
     try:
         with pytest.raises(SystemExit, match='a daemon is already running'):
             Daemon(common.settings)
     finally:
         os.close(fd)
-    assert revision_of(database) == floor
+    assert revision_of(database, FLOOR_CHAIN) == floor
 
 
 ACQUIRE = (
@@ -2512,7 +2515,7 @@ def refuse_each(argv_list: tuple[list[str], ...], database: Path, match: str) ->
 def test_the_commands_that_read_refuse_a_database_behind_this_piloop_and_change_nothing(out) -> None:
     database = common.settings.home / 'piloop.db'
     at_floor(database)
-    behind = rf'^{re.escape(str(database))} is at schema core 0088, and this piloop .* knows {HEADS}'
+    behind = rf'^{re.escape(str(database))} is at schema {FLOOR}, and this piloop .* knows {HEADS}'
     refuse_each(READERS, database, rf'{behind}: run `piloop migrate`, which backs it up first$')
     for daemon in hold_lock(common.settings.pid_file):  # a daemon of the older piloop, however it was started
         refuse_each(
@@ -2521,7 +2524,7 @@ def test_the_commands_that_read_refuse_a_database_behind_this_piloop_and_change_
             rf'{behind}: the daemon \(pid {daemon.pid}\) runs an older piloop. `piloop restart` restarts it on this'
             ' piloop, which migrates it$',
         )
-    assert revision_of(database) == '0088' and not list(database.parent.glob('piloop.db.bak-*'))
+    assert revision_of(database, FLOOR_CHAIN) == FLOOR_HEAD and not list(database.parent.glob('piloop.db.bak-*'))
 
 
 def test_an_agent_is_told_to_retry_while_the_daemon_upgrades_and_never_migrates_or_upgrades(
@@ -2532,7 +2535,7 @@ def test_an_agent_is_told_to_retry_while_the_daemon_upgrades_and_never_migrates_
     at_floor(database)
     home, tools = common.settings.home, common.settings.uv_tool_dir
     monkeypatch.setattr(common, 'settings', Settings(home=home, uv_tool_dir=tools, actor='implementer#3'))
-    behind = rf'^{re.escape(str(database))} is at schema core 0088, and this piloop .* knows {HEADS}'
+    behind = rf'^{re.escape(str(database))} is at schema {FLOOR}, and this piloop .* knows {HEADS}'
     retry = rf'{behind}: the daemon is being upgraded; retry in a minute$'
     refuse_each((['sql', 'SELECT 1'], ['history']), database, retry)
     for _ in hold_lock(common.settings.pid_file):
@@ -2540,12 +2543,12 @@ def test_an_agent_is_told_to_retry_while_the_daemon_upgrades_and_never_migrates_
     calls = fake_bins('uv')
     for verb in ('migrate', 'upgrade'):
         refuse_each(([verb],), database, rf'^`piloop {verb}` is not for agents \(PILOOP_ACTOR=implementer#3\)$')
-    assert calls() == [] and revision_of(database) == '0088'
+    assert calls() == [] and revision_of(database, FLOOR_CHAIN) == FLOOR_HEAD
     monkeypatch.setattr(common, 'settings', Settings(home=home, uv_tool_dir=tools, actor='orchestrator'))
     with pytest.raises(SystemExit, match='^piloop is not installed as a uv tool'):
         run_cli(['upgrade'])  # past the refusal of an agent
     run_cli(['migrate'])
-    assert revision_of(database) == HEAD, 'the orchestrator is not a launched agent: it migrates'
+    assert stamps(database) == heads(), 'the orchestrator is not a launched agent: it migrates'
 
 
 def test_the_commands_that_read_refuse_a_database_that_a_newer_piloop_migrated() -> None:
@@ -2572,7 +2575,7 @@ def too_old(monkeypatch: pytest.MonkeyPatch, database: Path) -> str:
     monkeypatch.setattr(install, 'PILOOP_ARGV', (sys.executable, '-P', '-c', patched))
     for name in [n for n in heads() if n != CORE]:  # a plugin's revisions go first: they change its tables
         command.downgrade(alembic_config(f'sqlite:///{database}', name, disk(database.parent)), 'base')
-    at_floor(database, '0067')
+    at_floor(database, CORE, '0067')
     return (
         rf'{re.escape(str(database))} is from piloop 0\.1 \(schema revision core 0067\), and this piloop .* migrates from'
         r' piloop 0\.3'
@@ -2666,17 +2669,15 @@ def test_serve_and_migrate_refuse_under_a_daemon_that_a_service_manager_started(
         refuse_each(
             (['migrate'],),
             database,
-            rf'^the daemon \(pid {daemon.pid}\) runs an older piloop: the database is at schema core 0088, and'
+            rf'^the daemon \(pid {daemon.pid}\) runs an older piloop: the database is at schema {FLOOR}, and'
             rf' this piloop .* would migrate it to {HEADS} under the daemon\. Run `piloop upgrade`',
         )
         # `serve` meets the lock before it would migrate
         refuse_each((['serve'], ['serve', '--detach']), database, rf'a daemon is already running \(pid {daemon.pid}')
-    assert revision_of(database) == '0088' and not list(database.parent.glob('piloop.db.bak-*'))
+    assert revision_of(database, FLOOR_CHAIN) == FLOOR_HEAD and not list(database.parent.glob('piloop.db.bak-*'))
     run_cli(['migrate'])
-    [backup] = database.parent.glob('piloop.db.bak-0088-*')
-    assert out().strip() == f'schema: core 0088 → {HEAD}; backup of core 0088: {backup}', (
-        'without the daemon, it migrates'
-    )
+    [backup] = database.parent.glob(f'piloop.db.bak-{HEAD}-*')
+    assert out().strip() == f'schema: {MIGRATED}; backup of core {HEAD}: {backup}', 'without the daemon, it migrates'
     for _ in hold_lock(common.settings.pid_file):
         run_cli(['campaign', 'tree'])  # at head: a daemon of the same piloop is no reason to refuse
 
@@ -2884,13 +2885,12 @@ def test_a_config_toml_that_does_not_load_ends_each_command_with_one_message_and
     tmp_path: Path,
 ) -> None:
     """The command modules load the settings as they import: ``piloop.cli.run`` catches what they raise."""
-    (tmp_path / 'config.toml').write_text('[agents]\nwake_budget = 800\n')
+    (tmp_path / 'config.toml').write_text('[agents\n')
     version = serve_piloop(tmp_path, '--version')
     assert (version.returncode, version.stdout.strip(), version.stderr) == (0, installed(), '')
     for verb in (['status'], ['doctor'], ['serve', '--check']):
         done = serve_piloop(tmp_path, *verb)
         assert done.returncode == 1 and done.stdout == '', verb
-        assert done.stderr == (
-            f'piloop: {tmp_path / "config.toml"}:2: delete [agents] wake_budget: piloop 0.8.0 removed it (`piloop wake`'
-            ' is removed). See https://piloop.autoresearch.inc/guides/upgrading\n'
+        assert re.fullmatch(
+            rf'piloop: {re.escape(str(tmp_path / "config.toml"))} is not valid TOML: .+\n', done.stderr
         ), verb

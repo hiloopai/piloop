@@ -515,8 +515,6 @@ def load_campaign_config(campaign: Path, **overrides: object) -> CampaignConfig:
         raw = tomllib.loads(toml.read_text())
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f'{toml} is not valid TOML: {e}') from e
-    if removed := deprecated.removed_keys(toml, raw, Scope.CAMPAIGN):
-        raise ConfigError('\n'.join(removed))
     deprecated.apply(toml, raw, deprecated.bridges(Scope.CAMPAIGN))
     defaults = settings.campaign_defaults
     raw['plugins'] = merged(defaults, raw.get('plugins', {}))

@@ -447,20 +447,3 @@ def test_the_bridges_load_without_any_provider() -> None:
 
 def _package(module: str) -> bool:
     return (ROOT / module.replace('.', '/') / '__init__.py').is_file()
-
-
-@pytest.mark.parametrize(
-    ('text', 'line'),
-    [
-        ("[agents]  # the home's\nattach_lines = 1\nwake_budget = 2\n", 3),
-        ('[agents.wake_budget]\n', 1),
-        ('agents = { wake_budget = 2 }\n', 0),
-        ('[agents]\nattach_lines = 1\n\n[agents.more]\nwake_budget = 2\n', 0),
-        ('[agents]\nattach_lines = 1\n', 0),
-    ],
-    ids=['under its table', 'a header', 'an inline table', 'under another table', 'none'],
-)
-def test_a_removed_key_is_named_at_the_line_under_its_own_table_or_at_0(tmp_path: Path, text: str, line: int) -> None:
-    toml = tmp_path / 'config.toml'
-    toml.write_text(text)
-    assert deprecated._line(toml, 'agents.wake_budget') == line

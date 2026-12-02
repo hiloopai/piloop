@@ -23,19 +23,19 @@ installed with `uv sync` is not a uv tool: upgrade it with `git pull`.
 
 ## Upgrade one release at a time
 
-Upgrade through every minor release in order: 0.4 to 0.5, then 0.5 to 0.6, then 0.6 to 0.7, then 0.7 to 0.8. Each release migrates a database only from
+Upgrade through every minor release in order: 0.4 to 0.5, then 0.5 to 0.6, then 0.6 to 0.7, then 0.7 to 0.8, then 0.8 to 0.9. Each release migrates a database only from
 the newest schema of the minor release before it, or from a newer one. On an older database, every command names the
 release that it is from, and the release to install first. It changes nothing:
 
 ```bash
-uv tool install 'piloop==0.7.*'
+uv tool install 'piloop==0.8.*'
 piloop upgrade
 ```
 
 Then install the next release in the same way. `uv tool install piloop` drops the pin. Quote the requirement: `*` is
 a glob in zsh.
 
-This page covers the upgrades to the next release, 0.8.0, 0.7.0 and 0.6.0. For an earlier one, follow the guide of the release that you upgrade to:
+This page covers the upgrades to 0.9.0, 0.8.0, 0.7.0 and 0.6.0. For an earlier one, follow the guide of the release that you upgrade to:
 [0.5.0](https://github.com/hiloopai/piloop/blob/v0.5.0/docs/guides/upgrading.mdx),
 [0.4.0](https://github.com/hiloopai/piloop/blob/v0.4.0/docs/guides/upgrading.mdx),
 [0.3.1](https://github.com/hiloopai/piloop/blob/v0.3.1/docs/guides/upgrading.mdx) or
@@ -123,7 +123,18 @@ Before 1.0, a minor release may break these, and the changelog says so:
 
 `piloop.capabilities` is the stable plugin API. Other `piloop.*` imports can change in any release.
 
-## Upgrading to the next release
+## Upgrading to 0.9.0
+
+### Upgrade from 0.8
+
+0.9.0 migrates a database from 0.8's heads or newer: a 0.7 home upgrades through 0.8 first, as
+[Upgrade one release at a time](#upgrade-one-release-at-a-time) says.
+
+- The upgrade moves each run's idea and attempt into `run_claims`, and each submission into `submissions`, and adds
+  the table `judgements` empty. Core's schema does not change, so the backup is named after core's revision of 0.8,
+  `piloop.db.bak-0094-<UTC time>`.
+- 0.8 deprecated no key, so `piloop.toml` and `config.toml` load as they are. A key that 0.8.0 removed now fails as an
+  unknown key.
 
 ### Upgrade the server and its workers together
 
@@ -180,6 +191,23 @@ How queued work and spooled reports behave across the upgrade:
   runs the evaluation again.
 - **A plugin.** `Site` gains `cas: Cas`. `Sample.units` holds a `BlobAddress` or `None` for new evaluations, and accepts
   an inline dict from 0.8 spooled reports until 0.10.0.
+
+### A quiet agent ends stalled
+
+The daemon ends an agent that is stuck, where 0.8 let it run until its `timeout`. The default liveness policy,
+`probes`, ends an agent that does not run within 15 minutes of a worker taking its job, or whose session writes nothing
+for 20 minutes. A long tool call, such as an evaluation that an agent runs itself, writes nothing until it returns: set
+`quiet_for` above the longest one in each `piloop.toml`:
+
+```toml
+[plugins.liveness]
+quiet_for = "PT1H"
+start_within = "PT15M"
+```
+
+Its run ends `stalled`, a new value of `runs.end`. A stalled run is not an attempt: `max_runs` does not count it, and
+each idea that it claimed without a scored submission goes back to `open` with a note. The second stall of an idea
+escalates once (`escalate_at`). See [Stuck agents](/concepts/ideas-and-runs#stuck-agents).
 
 ### The best rule judges against the best
 

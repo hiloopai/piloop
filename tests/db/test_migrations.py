@@ -329,11 +329,12 @@ def test_a_database_at_a_revision_that_a_baseline_squashed_is_refused_with_the_r
     engine = create_engine(f'sqlite:///{path}')
     with pytest.raises(
         SchemaTooOld,
-        match=r' is from piloop 0\.3 \(schema revision core 0053\), and this .* migrates from piloop 0\.7 .*: upgrade one'
+        match=r' is from piloop 0\.3 \(schema revision core 0053\), and this .* migrates from piloop 0\.8 .*: upgrade one'
         r" release at a time: install piloop 0\.4 \(`uv tool install 'piloop==0\.4\.\*'`\) and run `piloop upgrade`, then"
         r" install piloop 0\.5 \(`uv tool install 'piloop==0\.5\.\*'`\) and run `piloop upgrade`, then"
         r" install piloop 0\.6 \(`uv tool install 'piloop==0\.6\.\*'`\) and run `piloop upgrade`, then"
-        r" install piloop 0\.7 \(`uv tool install 'piloop==0\.7\.\*'`\) and run `piloop upgrade`, then",
+        r" install piloop 0\.7 \(`uv tool install 'piloop==0\.7\.\*'`\) and run `piloop upgrade`, then"
+        r" install piloop 0\.8 \(`uv tool install 'piloop==0\.8\.\*'`\) and run `piloop upgrade`, then",
     ):
         migrate(engine, cas=disk(tmp_path), backups=1, daemon=None)
     engine.dispose()
@@ -411,12 +412,18 @@ def test_the_fingerprint_of_each_revision_after_a_baseline_is_what_the_squashed_
     assert (marks['archive/local']['0002'], marks['optimization']['0004']) == (746290332, 468026487)
 
 
-def at_floor(path: Path, head: str = '0088') -> None:
-    """Take the core chain of the database at ``path`` back to ``head``, 0.7's by default, with its fingerprint."""
-    command.downgrade(alembic(path), head)
-    mark = fingerprints(ScriptDirectory(str(MIGRATIONS)))[head]
+FLOOR_CHAIN = 'optimization'
+FLOOR_HEAD = RELEASES[-1].heads[FLOOR_CHAIN]
+"""A chain that moved since the floor, 0.8, and its head there. Core's head is still 0.8's, so a database behind this
+piloop and not under the floor is behind on a plugin's chain."""
+
+
+def at_floor(path: Path, chain: str = FLOOR_CHAIN, head: str = FLOOR_HEAD) -> None:
+    """Take ``chain`` of the database at ``path`` back to ``head``, 0.8's optimization by default, with its fingerprint."""
+    command.downgrade(alembic_config(f'sqlite:///{path}', chain, disk(path.parent)), head)
+    mark = fingerprints(scripts()[chain])[head]
     with closing(sqlite3.connect(path)) as con:
-        con.execute("UPDATE migrations SET fingerprint = ? WHERE name = 'core'", (mark,))
+        con.execute('UPDATE migrations SET fingerprint = ? WHERE name = ?', (mark, chain))
         con.commit()
 
 
@@ -433,9 +440,10 @@ def test_a_migration_first_backs_up_the_database_and_keeps_the_newest_backups(tm
     for old in ('0001-20250101T000000Z', '0002-20250102T000000Z'):
         (tmp_path / f'piloop.db.bak-{old}').write_bytes(b'an older backup')
     backup = migrate(engine, cas=disk(tmp_path), backups=2, daemon=None)
-    assert backup is not None and re.fullmatch(r'piloop\.db\.bak-0088-\d{8}T\d{6}Z', backup.name), backup
+    core = heads()[CORE]
+    assert backup is not None and re.fullmatch(rf'piloop\.db\.bak-{core}-\d{{8}}T\d{{6}}Z', backup.name), backup
+    assert stamps(backup)[FLOOR_CHAIN] == FLOOR_HEAD
     with closing(sqlite3.connect(f'file:{backup}?mode=ro', uri=True)) as con:
-        assert con.execute('SELECT version_num FROM alembic_version').fetchall() == [('0088',)]
         assert con.execute('SELECT name FROM campaigns').fetchall() == [('kept',)]
         assert con.execute('PRAGMA integrity_check').fetchone() == ('ok',)
     assert sorted(p.name for p in tmp_path.glob('piloop.db.bak-*')) == [
@@ -448,7 +456,7 @@ def test_a_migration_first_backs_up_the_database_and_keeps_the_newest_backups(tm
         migrate(engine, cas=disk(tmp_path), backups=0, daemon=None) is None
         and len(list(tmp_path.glob('piloop.db.bak-*'))) == 2
     )
-    assert revision(path) == ScriptDirectory.from_config(alembic(path)).get_current_head()
+    assert stamps(path) == heads()
     engine.dispose()
 
 
@@ -457,7 +465,7 @@ def test_a_migration_prunes_only_the_backups_that_piloop_wrote_oldest_by_their_t
     digits are no time stay. The oldest by the time in its name goes, not the first by name: here a copy of 0067 is older
     than the copy of 0017."""
     path = tmp_path / 'piloop.db'
-    command.upgrade(alembic(path), '0088')
+    command.upgrade(alembic(path), heads()[CORE])  # the plugins' chains are pending
     engine = create_engine(f'sqlite:///{path}')
     ours = [
         'piloop.db.bak-0067-20250101T000000Z',
@@ -483,7 +491,7 @@ def test_a_migration_prunes_only_the_backups_that_piloop_wrote_oldest_by_their_t
 def test_a_backup_that_fails_leaves_the_database_unmigrated_and_no_partial_copy(tmp_path: Path) -> None:
     """A full disk, as a limit on the size of the files this process writes: the copy fails, nothing is migrated."""
     path = tmp_path / 'piloop.db'
-    command.upgrade(alembic(path), '0088')
+    command.upgrade(alembic(path), heads()[CORE])  # the plugins' chains are pending
     engine = create_engine(f'sqlite:///{path}')
     limit = resource.getrlimit(resource.RLIMIT_FSIZE)
     previous = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)  # a write past the limit fails instead of killing
@@ -494,7 +502,7 @@ def test_a_backup_that_fails_leaves_the_database_unmigrated_and_no_partial_copy(
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limit)
         signal.signal(signal.SIGXFSZ, previous)
-    assert revision(path) == '0088' and list(tmp_path.glob('piloop.db.bak-*')) == []
+    assert stamps(path) == {CORE: heads()[CORE]} and list(tmp_path.glob('piloop.db.bak-*')) == []
     engine.dispose()
 
 
@@ -2117,3 +2125,135 @@ def test_optimization_0018_names_the_ideas_of_thousands_of_submitted_candidates_
     with closing(sqlite3.connect(path)) as con:
         assert con.execute('SELECT count(*) FROM candidates WHERE idea_id = 1').fetchone()[0] == n
     assert took < 5, f'{took:.1f} s for {n} candidates'
+
+
+STAMP = 'candidates_updated_at'
+CELLS = 'id, run_id, origin, summary, created_at, updated_at, updated_by'
+"""The cells of a candidate at 0.8's floor that the backfill of ``candidates.idea_id`` keeps."""
+IDEAS = [(1, None), (2, 1), (3, 2)]
+"""``(id, idea_id)`` of the candidates of ``at_floor_with_stamped_candidates``: the submitter's idea, else its run's."""
+
+
+def at_floor_with_stamped_candidates(path: Path) -> list[tuple[object, ...]]:
+    """A database at 0.8's floor with a baseline, a candidate as its run made it and one that another run submitted
+    after an edit, each with stamps of its own: their ``CELLS``."""
+    engine = create_engine(f'sqlite:///{path}')
+    migrate(engine, cas=disk(path.parent), backups=0, daemon=None)
+    engine.dispose()
+    at_floor(path)
+    run = 'INSERT INTO runs (campaign_id, idea_id, attempt, base_candidate_id, harness, model) VALUES '
+    candidate = (
+        'INSERT INTO candidates (campaign_id, run_id, tree_sha, revision, origin, updated_at, updated_by) VALUES '
+    )
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("INSERT INTO campaigns (name, path, config) VALUES ('one', '/one', '{}')")
+        for title in ('a', 'b'):
+            con.execute(
+                "INSERT INTO ideas (campaign_id, title, hypothesis, track, created_by) VALUES (1, ?, 'h', 's', 'test')",
+                (title,),
+            )
+        con.execute(candidate + "(1, NULL, 'base', 'b', 'baseline', '2026-11-01 09:00:00.000', NULL)")
+        con.execute(run + "(1, 1, 1, 1, 'h', 'm')")
+        con.execute(run + "(1, 2, 1, 1, 'h', 'm')")
+        con.execute(candidate + "(1, 1, 'made', 'm', 'run', '2026-11-01 10:00:00.000', 'implementer#1')")
+        con.execute(candidate + "(1, 1, 'left', 'l', 'skipped', '2026-11-01 11:00:00.000', 'implementer#1')")
+        con.execute(
+            "UPDATE candidates SET summary = 'an edit', updated_at = '2026-11-02 12:34:56.789',"
+            " updated_by = 'orchestrator' WHERE id = 3"
+        )
+        con.execute(
+            "INSERT INTO events (target_kind, target_id, actor, payload) VALUES ('run', 2, 'implementer#2',"
+            " json_object('kind', 'run.submitted', 'candidate', 3, 'revision', 'l'))"
+        )
+        return con.execute(f'SELECT {CELLS} FROM candidates ORDER BY id').fetchall()
+
+
+def definitions(path: Path) -> list[tuple[str, str, frozenset[str]]]:
+    """``schema(path)`` but ``STAMP``, each SQL as the set of its lines: a round trip through the downgrades to the
+    floor reorders the constraints of a table."""
+    return [
+        (t, n, frozenset(line.strip().rstrip(',') for line in (sql or '').splitlines()))
+        for t, n, sql in schema(path)
+        if n != STAMP
+    ]
+
+
+def trigger_sql(path: Path, name: str = STAMP) -> str | None:
+    with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as con:
+        row = con.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (name,)).fetchone()
+    return None if row is None else row[0]
+
+
+@pytest.mark.parametrize('variant', ['as created', 'another text', 'none'])
+def test_optimization_0018_names_each_candidate_s_idea_and_keeps_its_stamps_and_its_stamp_trigger(
+    tmp_path: Path, variant: str
+) -> None:
+    """The backfill of ``candidates.idea_id`` is no change of a candidate: from 0.8's floor, each keeps its
+    ``updated_at`` and ``updated_by``, and ``candidates_updated_at`` comes back as the database had it, byte for byte,
+    whatever its text, or stays absent. It stamps the next genuine change. Nothing else of the schema differs from a
+    database that this piloop created."""
+    fresh = tmp_path / 'fresh' / 'piloop.db'
+    fresh.parent.mkdir()
+    engine = create_engine(f'sqlite:///{fresh}')
+    migrate(engine, cas=disk(fresh.parent), backups=0, daemon=None)
+    engine.dispose()
+    path = tmp_path / 'piloop.db'
+    before = at_floor_with_stamped_candidates(path)
+    created = trigger_sql(path)
+    assert created is not None and created == trigger_sql(fresh)
+    with closing(sqlite3.connect(path, isolation_level=None)) as con:
+        if variant != 'as created':
+            con.execute(f'DROP TRIGGER {STAMP}')
+        if variant == 'another text':
+            con.execute(created.replace('\nBEGIN\n  ', ' BEGIN ').replace(';\nEND', '; END'))
+    floor = trigger_sql(path)
+    assert (floor == created) == (variant == 'as created') and (floor is None) == (variant == 'none')
+    engine = create_engine(f'sqlite:///{path}')
+    migrate(engine, cas=disk(tmp_path), backups=0, daemon=None)
+    engine.dispose()
+    assert stamps(path) == heads()
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute('SELECT id, idea_id FROM candidates ORDER BY id').fetchall() == IDEAS
+        after = con.execute(f'SELECT {CELLS} FROM candidates ORDER BY id').fetchall()
+    assert after == before, 'every candidate keeps its stamps and its cells'
+    assert trigger_sql(path) == floor, 'the stamp trigger as the database had it'
+    assert definitions(path) == definitions(fresh), 'the rest of the schema as this piloop makes it'
+    with closing(sqlite3.connect(path)) as con, con:
+        con.execute("UPDATE candidates SET summary = 'a genuine change' WHERE id = 1")
+        stamped = con.execute('SELECT updated_at, updated_by FROM candidates WHERE id = 1').fetchone()
+    if variant == 'none':
+        assert stamped == ('2026-11-01 09:00:00.000', None)
+    else:
+        assert stamped[0] > '2026-11-01 09:00:00.000' and stamped[1] is None, 'the trigger stamps a genuine change'
+
+
+def test_optimization_0018_that_fails_in_its_backfill_leaves_the_database_and_its_stamp_trigger_as_they_were(
+    tmp_path: Path,
+) -> None:
+    """The backfill runs while ``candidates_updated_at`` is set aside, in the migration's transaction: when it fails,
+    the rollback gives the trigger back with its own SQL, and every chain, table and row is as it was. Once the cause is gone,
+    the migration runs and keeps the stamps."""
+    path = tmp_path / 'piloop.db'
+    before = at_floor_with_stamped_candidates(path)
+    fails = (
+        'CREATE TRIGGER candidates_backfill_fails BEFORE UPDATE ON candidates BEGIN'
+        " SELECT RAISE(ABORT, 'the backfill fails'); END"
+    )
+    with closing(sqlite3.connect(path, isolation_level=None)) as con:
+        con.execute(fails)
+    created, at, tables = trigger_sql(path), stamps(path), schema(path)
+    engine = create_engine(f'sqlite:///{path}')
+    with pytest.raises(IntegrityError, match='the backfill fails'):
+        migrate(engine, cas=disk(tmp_path), backups=0, daemon=None)
+    engine.dispose()
+    assert (stamps(path), schema(path), trigger_sql(path)) == (at, tables, created)
+    with closing(sqlite3.connect(path, isolation_level=None)) as con:
+        assert con.execute(f'SELECT {CELLS} FROM candidates ORDER BY id').fetchall() == before
+        con.execute('DROP TRIGGER candidates_backfill_fails')
+    engine = create_engine(f'sqlite:///{path}')
+    migrate(engine, cas=disk(tmp_path), backups=0, daemon=None)
+    engine.dispose()
+    with closing(sqlite3.connect(path)) as con:
+        assert con.execute(f'SELECT {CELLS} FROM candidates ORDER BY id').fetchall() == before
+        assert con.execute('SELECT id, idea_id FROM candidates ORDER BY id').fetchall() == IDEAS
+    assert trigger_sql(path) == created

@@ -3,17 +3,14 @@
     uv run pytest -m e2e tests/e2e/test_upgrade.py -rA [--e2e-model <model>]
 
 piloop ``RELEASE`` from PyPI runs a small enwik8 campaign: a better and a worse submission in the pool, a cancelled
-run, notes, an acknowledged decision, an archive of a done idea's workspace files and a ``research/`` loss table. Its
-``config.toml`` and ``piloop.toml`` have keys that the release bridged with a warning and this checkout removed:
-``[agents] wake_budget`` of ``config.toml`` and ``[evaluator] scoring``. While two agents of the release work, the user
-upgrades as the upgrading guide says: ``uv tool install --reinstall <this checkout>`` and ``piloop upgrade``, which
-refuses the removed key of ``config.toml`` and changes nothing until the user deletes it. Then every row, ref, commit
-and file of the release is still there, no migration rewrote a cell, the per-unit results and the owner id that the
-release kept in files are in the database too, the backup is the database before the migration, the new code cancels
-one agent and scores the other's run, the removed key of ``piloop.toml`` fails as an unknown key, and the store
-restores what both piloops archived.
+run, notes, an acknowledged decision, an archive of a done idea's workspace files and a ``research/`` loss table. The
+release deprecated no key, so its ``config.toml`` and ``piloop.toml`` load on this checkout as they are. While two
+agents of the release work, the user upgrades as the upgrading guide says: ``uv tool install --reinstall <this
+checkout>`` and ``piloop upgrade``. Then every row, ref, commit and file of the release is still there, no migration
+rewrote a cell, each run's idea is its claim (``run_claims``), the backup is the database before the migration, the
+new code cancels one agent and scores the other's run, and the store restores what both piloops archived.
 
-A home of 0.6 is refused, untouched, with the release to install first.
+A home of 0.7 is refused, untouched, with the release to install first.
 
 Claude only: the release does not know the other harnesses' flags of today.
 """
@@ -29,15 +26,14 @@ import subprocess
 import tempfile
 import time
 import tomllib
-import uuid
-from collections.abc import Iterable, Iterator, Mapping
-from contextlib import suppress
+from collections.abc import Iterator, Mapping
+from contextlib import closing, suppress
+from datetime import datetime
 from pathlib import Path
 
 import psutil
 import pytest
 import tomli_w
-from covalence import Cid
 
 from piloop.api.views import CampaignState
 from piloop.db.models import EVENT, LIVE_LEASES, UnknownEvent
@@ -61,25 +57,21 @@ from tests.e2e.inventory import Changed, Inventory, Renames, differences, take
 
 pytestmark = pytest.mark.e2e
 
-RELEASE = '0.7.0'
-RELEASE_HEAD = '0088'
-"""The schema revision of core that ``RELEASE`` shipped."""
+RELEASE = '0.8.0'
+RELEASE_HEAD = '0094'
+"""The schema revision of core that ``RELEASE`` shipped, which is still core's head: the backups are named after it."""
+MOVED_CHAIN, MOVED_FROM = 'optimization', '0016'
+"""A chain that moved since ``RELEASE``, and its head there: the upgrade migrates it."""
 RENAMES = Renames()
 """The renames since ``RELEASE`` that the upgrading guide documents: none. A rename of a later release goes here."""
-DROPPED = frozenset[str]()
-"""The columns that the upgrading guide documents as removed, as ``<table>.<column>``: none."""
+DROPPED = frozenset({'runs.idea_id', 'runs.attempt'})
+"""The columns that the upgrading guide documents as removed, as ``<table>.<column>``: ``run_claims`` holds them."""
 DROPPED_TABLES = frozenset[str]()
 """The tables that the upgrading guide documents as dropped with their rows: none."""
 CONFIG_REWRITES = tuple[str, ...]()
 """The keys of the stored ``piloop.toml`` that a migration may change, as patterns: none, as no revision since
 ``RELEASE`` rewrites a stored config. The keys that a later ``piloop init`` stores again, such as each role's defaults,
 are not a migration's."""
-UNITS = 'units'
-"""``<home>/units/<measurement id>.json``: the per-unit results of a measurement, which the release kept in a file and
-optimization 0015 stores in the CAS (``measurements.units``), leaving the file."""
-OWNER = 'owner'
-"""``<home>/owner``: the server's owner id, which the release kept in a file and executor/workers 0003 stores in
-``owners``, leaving the file."""
 
 QUEUE = re.compile(r'evaluations#\d+: |home/runs/\d+/eval-\d+/')
 """The evaluation queue, rows and worktrees: a daemon's start empties it, and what still needs a measurement asks
@@ -90,24 +82,13 @@ CONFIG = {
         'stop_rule': {'max_runs': 10, 'max_hours': 1, 'max_tokens': 20_000_000},
         'role': {'implementer': {'max_concurrent': 2, 'timeout': 600}},
     },
-    'evaluator': {'scoring': 'submit'},
 }
-"""Over the release's enwik8 template: two implementers, and stop conditions only as a backstop. ``[evaluator]
-scoring`` is a key that the release bridged with a warning and this checkout removed: the upgrade leaves it for the user
-to delete."""
-REMOVED_KEYS = {('evaluator', 'scoring'): 'delete [evaluator] scoring: piloop 0.8.0 removed it'}
-"""Each removed key that the campaign's ``piloop.toml`` still has after the upgrade, and how ``piloop doctor`` names
-it: with the release that removed it (``deprecated.removed_keys``)."""
+"""Over the release's enwik8 template: two implementers, and stop conditions only as a backstop."""
 HOME_CONFIG = {
     # a shared disk with less than [storage]'s default 20 GB free would evict and archive by pressure all along
     'storage': {'min_free_gb': 0},
-    'agents': {'wake_budget': 3},
 }
-"""The home's ``config.toml``. ``[agents] wake_budget``, which the release bridged with a warning, is a key that this
-checkout removed (``REMOVED_HOME_KEYS``)."""
-REMOVED_HOME_KEYS = {('agents', 'wake_budget'): 'delete [agents] wake_budget: piloop 0.8.0 removed it'}
-"""Each removed key of ``config.toml``, and how this checkout names it: every command refuses the file, ``piloop
-upgrade`` too, before it changes anything."""
+"""The home's ``config.toml``."""
 HERE = (
     'Work only in your current directory, your git worktree: edit ./compressor.py there and commit there, never in the'
     ' campaign repo that the brief names.'
@@ -158,7 +139,7 @@ LIVE = ('NOTES.md', 'research')
 LIVE_STATES = {'requested', 'starting', 'running'}
 """The states of an agent that is not done."""
 OLD_SHAPE = 'old-shape'
-OLD_SHAPE_CONFIG = Path(__file__).parents[1] / 'fixtures' / 'configs' / '0088-30.json'
+OLD_SHAPE_CONFIG = Path(__file__).parents[1] / 'fixtures' / 'configs' / '0094-30.json'
 """A second campaign, paused, with a stored config of a real home as the release left it
 (``tests/db/test_stored_configs.py``), with codex among its harnesses."""
 PLANTED_BACKUPS = [f'piloop.db.bak-{RELEASE_HEAD}-2025010{day}T000000Z' for day in (1, 2, 3)]
@@ -169,6 +150,11 @@ NOT_BACKUPS = [
     f'{PLANTED_BACKUPS[-1]}-wal',
 ]
 """A copy that the user saved, and what SQLite leaves next to a backup that something opened: never pruned."""
+NO_CODEX = 'FAIL  harness codex: not on PATH'
+"""What ``piloop doctor`` says of ``OLD_SHAPE``'s codex on a machine without it: the only failure that the upgrade may
+report."""
+DOCTOR_FAILED = 'piloop doctor found problems after the upgrade: each FAIL above says how to fix it'
+"""The last line of ``piloop upgrade``'s stderr when its ``piloop doctor`` fails, with exit status 1."""
 
 
 class Upgrade:
@@ -184,6 +170,8 @@ class Upgrade:
         """The id of the archive that the release wrote, of the better idea's workspace files."""
         self.in_flight: int | None = None
         """The id of the run that the upgrade happens in."""
+        self.pid: int | None = None
+        """The daemon's process, which the upgrade restarts in place."""
         self.to_cancel: int | None = None
         """The id of the other run in flight, which the new code cancels."""
         self.leftovers: list[str] = []
@@ -307,7 +295,8 @@ def test_the_release_does_real_work(upgrade: Upgrade) -> None:
     for key in ('better', 'worse'):
         wait_until(lambda key=key: idea_status(smoke, key) == 'done', timeout=900)
     [baseline] = mean_bytes(smoke, "c.origin = 'baseline'")
-    scores = {key: min(mean_bytes(smoke, 'c.idea_id = ?', smoke.ideas[key])) for key in ('better', 'worse')}
+    # the release's schema: a run names its idea, and a candidate names none
+    scores = {key: min(mean_bytes(smoke, 'r.idea_id = ?', smoke.ideas[key])) for key in ('better', 'worse')}
     assert scores['better'] < baseline < scores['worse'], (baseline, scores)
     wait_until(lambda: smoke.run_in('cancelled', OPEN, within=False), timeout=120)
     cancelled = smoke.run_of('cancelled')
@@ -362,23 +351,15 @@ def test_two_agents_of_the_release_are_in_flight(upgrade: Upgrade) -> None:
 
 @needs(test_two_agents_of_the_release_are_in_flight)
 def test_upgrade_with_an_agent_in_flight(upgrade: Upgrade) -> None:
-    """The user's upgrade, as the guide says, while two agents of the release work. It refuses the keys of
-    ``config.toml`` that this checkout removed, and changes nothing; once the user deletes them, it upgrades. Its last
-    step, ``piloop doctor``, fails on the keys of ``piloop.toml`` that this checkout removed, and only on those."""
+    """The user's upgrade, as the guide says, while two agents of the release work. Its last step, ``piloop doctor``,
+    finds no problem but a harness that this machine may lack."""
     smoke = upgrade.smoke
     assert smoke.run_in('in flight', {'running'}) is not None, 'the in-flight run ended before the upgrade'
     add_old_shape(upgrade)
-    pid = int((smoke.home / 'serve.pid').read_text())
+    pid = upgrade.pid = int((smoke.home / 'serve.pid').read_text())
     upgrade.install(str(ROOT))
-    refused = upgrade.run('upgrade')
-    assert refused.returncode != 0, refused.stdout
-    assert all(named in refused.stderr for named in REMOVED_HOME_KEYS.values()), refused.stderr
-    assert 'Traceback' not in refused.stderr, 'one line names each key'
-    assert smoke.sql('SELECT version_num FROM alembic_version')[0]['version_num'] == RELEASE_HEAD
-    assert list(smoke.home.glob('piloop.db.bak-*')) == []
-    assert int((smoke.home / 'serve.pid').read_text()) == pid
-    delete_keys(smoke.home / 'config.toml', REMOVED_HOME_KEYS)
-    plant_files(upgrade)
+    moved = f'SELECT version_num FROM alembic_version_{MOVED_CHAIN}'
+    assert smoke.sql(moved)[0]['version_num'] == MOVED_FROM
     upgrade.before = upgrade.take()
     for name in (*PLANTED_BACKUPS, *NOT_BACKUPS):
         (smoke.home / name).write_bytes(b'a copy')
@@ -387,17 +368,20 @@ def test_upgrade_with_an_agent_in_flight(upgrade: Upgrade) -> None:
     upgrade.after = upgrade.take()
     lines = done.stdout.splitlines()
     assert f'daemon: pid {pid} runs the new code' in lines, done.stdout + done.stderr
-    # OLD_SHAPE runs codex, which this machine may lack
-    failed = [
-        line for line in lines if line.startswith('FAIL') and not line.startswith('FAIL  harnesses: not on PATH:')
-    ]
-    assert len(failed) == 1 and 'piloop.toml' in failed[0], done.stdout
-    assert next(iter(REMOVED_KEYS.values())) in failed[0] + done.stdout, done.stdout
+    # OLD_SHAPE runs codex, which this machine may lack: then that is the only failure, and the upgrade says so
+    failed = [line for line in lines if line.startswith('FAIL')]
+    assert failed in ([], [NO_CODEX]), done.stdout
+    if failed:
+        assert (done.returncode, done.stderr.strip().splitlines()[-1:]) == (1, [DOCTOR_FAILED]), done.stderr
+    else:
+        assert done.returncode == 0, done.stdout + done.stderr
     [backup] = [p.name for p in smoke.home.glob(f'piloop.db.bak-{RELEASE_HEAD}-*Z') if p.name not in PLANTED_BACKUPS]
     left = sorted(p.name for p in smoke.home.glob('piloop.db.bak-*'))
     assert left == sorted([*PLANTED_BACKUPS[1:], backup, *NOT_BACKUPS]), left
-    assert done.returncode != 0 and 'piloop doctor found problems' in done.stderr, done.stderr
-    assert upgrade.before.revision == RELEASE_HEAD and upgrade.after.revision != RELEASE_HEAD
+    with closing(sqlite3.connect(f'file:{smoke.home / backup}?mode=ro', uri=True)) as con:
+        assert con.execute(moved).fetchone() == (MOVED_FROM,), 'the backup is the database before the migration'
+    assert upgrade.before.revision == upgrade.after.revision == RELEASE_HEAD
+    assert smoke.sql(moved)[0]['version_num'] != MOVED_FROM
     assert smoke.run_in('in flight', {'running'}) is not None, 'the upgrade ended the in-flight run'
     upgrade.release('in flight')
     print(done.stdout)
@@ -430,7 +414,9 @@ def test_nothing_of_the_release_is_lost(upgrade: Upgrade) -> None:
     found = differences(before, after, RENAMES)
     assert (after.integrity, after.foreign_key_violations) == ('ok', 0)
     open_rows = opened(before)
-    unexpected = [c for c in found.changed if not allowed(c, open_rows)]
+    assert upgrade.pid is not None
+    stopped = restarted(before, after, upgrade.pid)
+    unexpected = [c for c in found.changed if not allowed(c, open_rows) and c != stopped]
     assert unexpected == [], '\n'.join(map(str, unexpected))
     live = live_dirs(before)  # an agent at work changes its own directories, and they go when it ends
     files = [f for f in found.files if not any(f'/{n}/' in f or f'-{n.replace("/", "-")}-' in f for n in live)]
@@ -442,16 +428,9 @@ def test_nothing_of_the_release_is_lost(upgrade: Upgrade) -> None:
     candidates = {r['revision'] for r in before.tables['candidates']}
     assert candidates <= after.commits, 'every candidate commit is still in the repo'
     assert before.tables['acks'], 'the release acknowledged a decision'
-    home = upgrade.smoke.home
-    units = {
-        int(Path(p).stem): str(Cid.of(json.dumps(json.loads((home / UNITS / Path(p).name).read_bytes())).encode()))
-        for p in before.files
-        if p.startswith(f'home/{UNITS}/')
-    }
-    stored = {r['id']: r['units'] for r in after.tables['measurements'] if r['id'] in units}
-    assert units and stored == units, 'each per-unit results file of the release is in the CAS, under its measurement'
-    owner = (home / OWNER).read_text().strip()
-    assert [r['id'] for r in after.tables['owners']] == [owner], 'the owner id of the release is in the database'
+    ideas = {(r['__rowid'], r['idea_id'], r['attempt']) for r in before.tables['runs'] if r['idea_id'] is not None}
+    claims = {(r['run_id'], r['idea_id'], r['attempt']) for r in after.tables['run_claims']}
+    assert ideas and ideas <= claims, "each run's idea and attempt of the release is its claim"
     worktree = next(w for p, w in before.worktrees.items() if p.endswith(f'runs/{upgrade.in_flight}/worktree'))
     kept = after.worktrees.get(worktree.path)
     assert kept is not None and kept.head is not None and worktree.head is not None, after.worktrees
@@ -569,19 +548,11 @@ def test_the_store_restores_what_both_piloops_archived(upgrade: Upgrade) -> None
 
 
 @needs(test_upgrade_with_an_agent_in_flight)
-def test_the_removed_keys_load_once_the_user_deletes_them(upgrade: Upgrade) -> None:
-    """The upgrade leaves ``piloop.toml`` as it was. ``piloop doctor`` names each removed key as an unknown key; without
-    them the file loads, and ``piloop init`` re-reads it."""
+def test_the_release_s_piloop_toml_loads_as_it_is(upgrade: Upgrade) -> None:
+    """The upgrade leaves ``piloop.toml`` as it was, and the file loads: ``piloop init`` re-reads it."""
     smoke = upgrade.smoke
     assert upgrade.before is not None and upgrade.after is not None
     assert upgrade.after.files['repo/piloop.toml'] == upgrade.before.files['repo/piloop.toml']
-    for key, named in REMOVED_KEYS.items():
-        proc = upgrade.run('doctor')
-        # a warning, not a failure, once the campaign is stopped: the daemon reads the file only at `piloop init`
-        found = [line for line in proc.stdout.splitlines() if line.startswith(('FAIL', 'WARN'))]
-        assert len(found) == 1 and named in proc.stdout, proc.stdout
-        delete_keys(smoke.repo / 'piloop.toml', [key])
-        print(f'{key}: {next(line.strip() for line in proc.stdout.splitlines() if named in line)[:200]}')
     smoke.piloop('init', str(smoke.repo))
     proc = upgrade.run('doctor')
     assert [line for line in proc.stdout.splitlines() if line.startswith('FAIL')] == [], proc.stdout
@@ -601,21 +572,21 @@ def test_no_process_of_the_release_is_left(upgrade: Upgrade) -> None:
         raise AssertionError(f'processes left: {smoke.processes()}') from e
 
 
-def test_a_home_of_0_6_is_refused_and_left_as_it_was(piloop_install: Install, tmp_path: Path) -> None:
+def test_a_home_of_0_7_is_refused_and_left_as_it_was(piloop_install: Install, tmp_path: Path) -> None:
     """This piloop migrates from ``RELEASE``'s schema only: it names the release to install first, and changes
-    nothing, on a database that piloop 0.6.0 created."""
+    nothing, on a database that piloop 0.7.0 created."""
     home = tmp_path / 'home'
     env = piloop_install.env(home) | {
         'UV_TOOL_DIR': str(tmp_path / 'uv-tools'),
         'UV_TOOL_BIN_DIR': str(tmp_path / 'bin'),
     }
-    subprocess.run(['uv', 'tool', 'install', '--quiet', '--python', '3.14', 'piloop==0.6.0'], env=env, check=True)
+    subprocess.run(['uv', 'tool', 'install', '--quiet', '--python', '3.14', 'piloop==0.7.0'], env=env, check=True)
     subprocess.run([str(tmp_path / 'bin' / 'piloop'), 'migrate'], env=env, check=True, capture_output=True)
     before = (home / 'piloop.db').read_bytes()
     proc = subprocess.run(['piloop', 'migrate'], env=env, capture_output=True, text=True, timeout=120)
     assert proc.returncode != 0
-    assert 'is from piloop 0.6 (schema revision core 0080' in proc.stderr, proc.stderr
-    assert "install piloop 0.7 (`uv tool install 'piloop==0.7.*'`)" in proc.stderr, proc.stderr
+    assert 'is from piloop 0.7 (schema revision core 0088' in proc.stderr, proc.stderr
+    assert "install piloop 0.8 (`uv tool install 'piloop==0.8.*'`)" in proc.stderr, proc.stderr
     assert (home / 'piloop.db').read_bytes() == before
     assert list(home.glob('piloop.db.bak-*')) == []
 
@@ -634,19 +605,27 @@ def add_old_shape(upgrade: Upgrade) -> None:
     )
 
 
-def plant_files(upgrade: Upgrade) -> None:
-    """The files that the release keeps beside its database and that this checkout moves into it: the per-unit results
-    of the baseline's measurement, as the release's ``save_units`` writes them for an evaluator that reports units
-    (enwik8's reports none), and the owner id, as the release's ``owner`` makes it when a pool first needs it."""
-    smoke = upgrade.smoke
-    [baseline] = smoke.sql(
-        'SELECT m.id FROM measurements m JOIN candidates c ON c.id = m.candidate_id'
-        " WHERE c.origin = 'baseline' AND m.error IS NULL AND m.rung IS NULL ORDER BY m.id LIMIT 1"
+def restarted(before: Inventory, after: Inventory, pid: int) -> Changed:
+    """The one change of a term that the restart in place makes, checked: the term that ran before the upgrade, of the
+    daemon ``pid``, stops, and the next epoch begins, of the same process, after it, and runs. Every other term is as
+    it was, and the stopped term differs only by its ``stopping_at``."""
+    terms = {int(str(r['epoch'])): r for r in before.tables['terms']}
+    now = {int(str(r['epoch'])): r for r in after.tables['terms']}
+    epoch = max(terms)
+    live, stopped, began = terms[epoch], now[epoch], now.get(epoch + 1)
+    assert (live['pid'], live['stopping_at']) == (pid, None), live
+    assert sorted(now) == [*sorted(terms), epoch + 1], (terms, now)
+    assert {e: r for e, r in now.items() if e < epoch} == {e: r for e, r in terms.items() if e < epoch}
+    assert {k: v for k, v in stopped.items() if k != 'stopping_at'} == {
+        k: v for k, v in live.items() if k != 'stopping_at'
+    }
+    assert stopped['stopping_at'] is not None, stopped
+    assert began is not None and (began['pid'], began['stopping_at']) == (pid, None), began
+    start, stop, next_start = (
+        datetime.fromisoformat(str(t)) for t in (live['started_at'], stopped['stopping_at'], began['started_at'])
     )
-    (smoke.home / UNITS).mkdir(exist_ok=True)
-    (smoke.home / UNITS / f'{baseline["id"]}.json').write_text(json.dumps({'bytes': {'enwik8': 3342035.0}}))
-    if not (smoke.home / OWNER).is_file():
-        (smoke.home / OWNER).write_text(uuid.uuid4().hex)
+    assert start <= stop <= next_start, (live, stopped, began)
+    return Changed('terms', live['__rowid'], 'stopping_at', None, stopped['stopping_at'])
 
 
 def live_dirs(inventory: Inventory) -> list[str]:
@@ -654,17 +633,6 @@ def live_dirs(inventory: Inventory) -> list[str]:
     its transcripts, by these names."""
     live = [r for r in inventory.tables['agent_sessions'] if r['state'] in LIVE_STATES]
     return [f'runs/{r["subject_id"]}' if r['subject_kind'] == 'run' else f'agent_sessions/{r["id"]}' for r in live]
-
-
-def delete_keys(path: Path, keys: Iterable[tuple[str, ...]]) -> None:
-    """Delete each key from the TOML file at ``path``, as the user does."""
-    toml = tomllib.loads(path.read_text())
-    for *tables, last in keys:
-        table = toml
-        for name in tables:
-            table = table[name]
-        del table[last]
-    path.write_text(tomli_w.dumps(toml))
 
 
 def mean_bytes(smoke: Smoke, where: str, *params: object) -> list[float]:

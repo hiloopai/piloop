@@ -5,6 +5,83 @@ All notable changes to piloop are in this file. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor release may contain breaking changes.
 A deprecated configuration key shows a warning for at least one minor release before it is removed.
 
+## [0.9.0](https://github.com/hiloopai/piloop/compare/v0.8.0...v0.9.0) - 2026-12-02
+
+This release has breaking changes, marked **Breaking** below. Read
+[Upgrading](https://piloop.autoresearch.inc/guides/upgrading) before you upgrade.
+
+The upgrade migrates the database from 0.8.0 or newer only. A 0.7 database upgrades through 0.8 first.
+
+### Added
+
+- A run claims any number of ideas: `piloop idea claim` and `piloop idea propose` run as often as its implementer
+  wants, and `piloop submit --idea <id>` names the claim that a version is for, by default the run's newest. The table
+  `submissions` holds each submission, and `candidates.idea_id` names the claim that a candidate was made for.
+- `persistent = true` on a role that does runs keeps each implementer working until its `timeout`: it picks its own
+  work, and the next run of its slot starts from the best. It is off by default.
+- A liveness policy ends a stuck agent: `[plugins.liveness]`, by default `probes` (`start_within`, `quiet_for`,
+  `escalate_at`). The run of an agent that it ended ends `stalled`, which is not an attempt, and its ideas go back to
+  `open` with a note.
+- The best rule can be any program that the campaign supplies: `[plugins.best_rule] provider = "command"`, with
+  `command`, `timeout` and an optional `version`. piloop writes the case as JSON to `$PILOOP_CASE_FILE`, and the program
+  answers keep or refuse, with a reason, on `$PILOOP_RESULT_FILE`. With `ask = "every"`, piloop asks it about every
+  ready candidate, not only one that beats the best. The table `judgements` stores each answer of the rule.
+- `[plugins.work_policy]` says how many fresh runs each role starts: `slots`, the default, fills every free slot, and
+  `refill = false` runs each slot once. `[plugins.branch_policy]` says where each fresh run starts: `incumbent`, the
+  default, from the best, and `lines` from the `width` best lines in turn.
+- A new best says how much it beat the best that it replaced, and whether the noise of the best's evaluations can
+  explain the gain: the worker hears it, the history shows it, and `candidate.scored` carries it (`previous_best`,
+  `previous_delta`, `previous_within`).
+- `piloop status` shows the daemon loop's last turn, and warns about a silent loop or worker.
+- `[daemon] busy_retry` (2 s): how soon a job of the daemon's loop that found the database locked runs again.
+
+### Changed
+
+- **Breaking:** The worker protocol changes from 18 to 19. The machine that runs an evaluation puts its per-unit
+  results into the CAS and sends their CID, so applying its report writes no blob under the write lock. A server and
+  every remote `piloop worker` must run the same release: a mismatch is refused with HTTP 426. Plugin API: `Site` has
+  `cas`, and `Sample.units` holds a `BlobAddress` or None.
+- **Breaking:** `run_claims` replaces `runs.idea_id` and `runs.attempt`, and the upgrade moves each run's claim there.
+  A query that joined a run to its idea joins its claims. Each claim settles on its own: its idea is `done` once a
+  submission for it has a score, whatever the run's end. Plugin API: `CampaignType.settle(s, claim, end, submissions)`
+  settles one claim, in place of `settle(s, run, end, last)`.
+- **Breaking:** The daemon ends an agent that does not run within 15 minutes of a worker taking its job, or whose
+  session writes nothing for 20 minutes, where 0.8 let it run until its `timeout`. A long tool call writes nothing until
+  it returns: set `[plugins.liveness] quiet_for` above the longest one. `runs.end` has the new value `stalled`.
+- The best of a track is the last candidate that the best rule kept, in the order in which the candidates became ready.
+  With the default rule, the best stays the same, but on an exact tie of the mean, where the candidate that became ready
+  first wins. A plugin's best rule defines `judge(case) -> Keep | Refuse | Unanswered`, and `Case` has the track, every
+  metric, the best that the candidate would replace (`incumbent`), the parent and every sample.
+- Spend limits see the tokens of running agents as they spend them, so `max_tokens` and `hold_at` no longer wait for
+  an agent's end. A stop limit stops a held campaign, and a hold stops launches but not the scoring of what was
+  submitted.
+- `piloop sql` writes `terms`, `repo_transfers`, `workspace_snapshots` and `job_files`, which 0.8.0 protected. Only
+  `tokens` and `migrations` stay protected.
+- A key that 0.8.0 removed fails as an unknown key of its file, without the line that named the release.
+
+### Deprecated
+
+- A best rule that defines `refuse(case)` and not `judge(case)` works, with a `PiloopDeprecationWarning`, until
+  0.10.0.
+- An evaluation report that a 0.8 worker spooled with inline per-unit results is accepted until 0.10.0.
+
+### Fixed
+
+- No run starts from a best that the best rule is about to replace: the queue waits for the rule's answer.
+- Queued implementers no longer count against the harness cap that they wait for, so they launch up to it.
+- A run that reaches its timeout after it submitted ends `finished`, not `timed_out`, and its idea is done once a
+  submission scores, instead of going back to `open`.
+- With `[evaluator] sealed`, the sealed split scores the baseline alongside its visible evaluations. Before, it scored
+  the baseline only after a candidate beat it, and refused every candidate until then.
+- A fact source counts only the readings of its own command, so a changed command reads at once.
+- A report writes no file and no blob under the write lock, and a job's files leave out every checkout under its
+  place. A job of the daemon's loop that finds the database locked runs again instead of ending the daemon, and a
+  daemon whose loop fails exits at once, so a service manager starts it again.
+- `piloop init` refuses a role's prompt or addendum, or a track's addendum, that is not a readable file. A launch that
+  fails before its job trips the startup breaker, and the daemon ends a queued run that no agent works on.
+- A wind-down pass no longer fails when an implementer starts running during it.
+- Under `bucket`, a daemon releases the home only once the replica holds its last write.
+
 ## [0.8.0](https://github.com/hiloopai/piloop/compare/v0.7.0...v0.8.0) - 2026-11-13
 
 This release has breaking changes, marked **Breaking** below. Read

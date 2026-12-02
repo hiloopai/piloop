@@ -174,16 +174,6 @@ def test_api_processes_are_auto_by_default_and_a_value_of_config_toml_or_the_env
         DaemonSettings.model_validate({'api_processes': -1})
 
 
-def test_a_key_of_config_toml_that_0_8_removed_fails_with_one_line_that_names_it_and_its_line(tmp_path: Path) -> None:
-    (tmp_path / 'config.toml').write_text('[agents]\nattach_lines = 10\nwake_budget = 800\n')
-    with pytest.raises(HomeConfigError) as refused:
-        Settings(home=tmp_path)
-    assert str(refused.value) == (
-        f'{tmp_path / "config.toml"}:3: delete [agents] wake_budget: piloop 0.8.0 removed it (`piloop wake` is'
-        ' removed). See https://piloop.autoresearch.inc/guides/upgrading'
-    )
-
-
 def test_a_config_toml_that_does_not_load_is_one_message_for_the_command_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

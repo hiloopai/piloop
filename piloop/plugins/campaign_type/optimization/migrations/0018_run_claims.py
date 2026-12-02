@@ -4,8 +4,11 @@ Each run that claimed an idea gets its claim, with the idea's attempt and the ru
 submission (``run.submitted``) gets its row in ``submissions``, for its run's claim, which settles on it. A candidate
 names the idea of the claim that it was made for, ``candidates.idea_id``: a submitted candidate gets the idea of the
 run that submitted it last, which may be another than the run that made it, and any other candidate its run's idea.
-The downgrade refuses a database where a run has more than one claim, which ``runs.idea_id`` cannot hold. Else it
-gives each run its claim back, and drops the tables and the column: the events keep the submissions.
+The backfill keeps each candidate's ``updated_at`` and ``updated_by``: it is not a change of the candidate, so
+``candidates_updated_at`` is set aside while it runs and created again from its own SQL, in the migration's transaction.
+A database that ran this revision before it did so keeps the stamps that its backfill wrote. The downgrade refuses a
+database where a run has more than one claim, which ``runs.idea_id`` cannot hold. Else it gives each run its claim
+back, and drops the tables and the column: the events keep the submissions.
 
 Revision ID: 0018
 Revises: 0017
@@ -46,6 +49,8 @@ LAST_SUBMITTER = (
 ``skipped`` or ``recovered`` candidate. A lookup by ``ix_submissions_candidate``, not a scan of the events for each
 candidate, which is quadratic: no index reads ``payload.candidate``."""
 MAKER = 'SELECT idea_id FROM runs WHERE runs.id = candidates.run_id'
+STAMP = 'candidates_updated_at'
+"""The trigger that stamps a candidate's ``updated_at`` on each UPDATE that sets neither stamp: the backfill's too."""
 
 
 def _drop(item: str) -> Callable[[str], str]:
@@ -68,6 +73,19 @@ def _append(item: str) -> Callable[[str], str]:
         return found
 
     return edit
+
+
+def _unstamped(*statements: str) -> None:
+    """Run ``statements`` without ``STAMP``, then create it again from its exact SQL. A database without it runs them
+    as they are. The migration's one transaction holds the drop: when a statement fails, its rollback restores it."""
+    found = "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = :name"
+    sql = op.get_bind().execute(sa.text(found), {'name': STAMP}).scalar()
+    if sql is not None:
+        op.execute(f'DROP TRIGGER "{STAMP}"')
+    for statement in statements:
+        op.execute(statement)
+    if sql is not None:
+        op.execute(sql)
 
 
 def upgrade() -> None:
@@ -106,8 +124,7 @@ def upgrade() -> None:
     op.create_index('ix_submissions_idea', 'submissions', ['idea_id', 'run_id'])
     op.create_index('ix_submissions_run', 'submissions', ['run_id'])
     op.execute(SUBMISSIONS)
-    op.execute(f'UPDATE candidates SET idea_id = ({MAKER})')
-    op.execute(LAST_SUBMITTER)
+    _unstamped(f'UPDATE candidates SET idea_id = ({MAKER})', LAST_SUBMITTER)
     rewrite(op, 'runs', lambda sql: _drop(RUN_FK)(_drop(RUN_UNIQUE)(sql)))
     op.execute('ALTER TABLE runs DROP COLUMN idea_id')
     op.execute('ALTER TABLE runs DROP COLUMN attempt')

@@ -31,7 +31,8 @@ from piloop.daemon.serve import (
     service_unit,
 )
 from piloop.db.models import AgentSession, AgentSessionState
-from piloop.db.session import Database
+from piloop.db.schema import CORE
+from piloop.db.session import Database, heads
 from piloop.plugins.campaign_type.kit.backlog.tables import Idea
 from piloop.plugins.campaign_type.kit.runs.ids import RunEnd, RunStatus
 from piloop.plugins.campaign_type.kit.runs.tables import Run
@@ -219,11 +220,11 @@ def test_on_macos_the_soft_limit_of_open_files_stops_at_open_max_under_an_unlimi
 def test_a_daemon_backs_up_a_database_behind_it_before_it_migrates_and_logs_where(tmp_path: Path) -> None:
     cfg = Settings(home=tmp_path / 'home')
     cfg.home.mkdir()
-    command.upgrade(alembic(cfg.home / 'piloop.db'), '0088')
+    command.upgrade(alembic(cfg.home / 'piloop.db'), heads()[CORE])  # the plugins' chains are behind
     started = subprocess.run([*PILOOP, 'serve', '--detach'], capture_output=True, text=True, env=env_for(cfg.home))
     assert started.returncode == 0, started.stderr
     pid = int(cfg.pid_file.read_text())
-    [backup] = cfg.home.glob('piloop.db.bak-0088-*')
+    [backup] = cfg.home.glob(f'piloop.db.bak-{heads()[CORE]}-*')
     assert piloop(cfg.home, 'stop').returncode == 0
     wait_until(lambda: not alive(pid))
     assert re.search(rf'piloop\.start .*backup={re.escape(str(backup))}', cfg.log_file.read_text())

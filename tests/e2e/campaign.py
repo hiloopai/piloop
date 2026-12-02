@@ -228,10 +228,12 @@ class Smoke:
 
     def run_of(self, key: str) -> sqlite3.Row | None:
         """The latest run of an idea that ``add_idea`` added."""
-        rows = self.sql(
-            'SELECT r.* FROM runs r JOIN run_claims c ON c.run_id = r.id WHERE c.idea_id = ? ORDER BY r.id DESC LIMIT 1',
-            self.ideas[key],
+        claimed = (
+            'EXISTS (SELECT 1 FROM run_claims c WHERE c.run_id = r.id AND c.idea_id = ?)'
+            if self.has_claims
+            else 'r.idea_id = ?'
         )
+        rows = self.sql(f'SELECT r.* FROM runs r WHERE {claimed} ORDER BY r.id DESC LIMIT 1', self.ideas[key])
         return rows[0] if rows else None
 
     def run_in(self, key: str, statuses: set[str], within: bool = True) -> sqlite3.Row | None:
@@ -247,6 +249,11 @@ class Smoke:
             *([run_id] if run_id is not None else []),
         )
         return [r['token'] for r in rows]
+
+    @property
+    def has_claims(self) -> bool:
+        """Whether a run's ideas are its claims (``run_claims``), or ``runs.idea_id`` of a home of piloop 0.8."""
+        return bool(self.sql("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_claims'"))
 
     @property
     def run_of_agent(self) -> str:
@@ -333,8 +340,9 @@ class Smoke:
             f'SELECT w.id, w.kind, {run} AS run_id, w.state, w.log_dir, w.usage, r.status, r.error, i.title,'
             ' (julianday(w.ended_at) - julianday(w.started_at)) * 86400 AS seconds'
             f' FROM agent_sessions w LEFT JOIN runs r ON r.id = {run}'
-            ' LEFT JOIN ideas i ON i.id = (SELECT max(c.idea_id) FROM run_claims c WHERE c.run_id = r.id)'
-            ' ORDER BY w.id'
+            ' LEFT JOIN ideas i ON i.id = '
+            + ('(SELECT max(c.idea_id) FROM run_claims c WHERE c.run_id = r.id)' if self.has_claims else 'r.idea_id')
+            + ' ORDER BY w.id'
         )
         lines += [
             '',

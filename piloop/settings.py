@@ -493,7 +493,7 @@ def config_file(home: Path) -> dict[str, object]:
     """Return the parsed ``config.toml`` under ``home``, its deprecated keys bridged, or nothing without the file.
 
     Raises:
-        HomeConfigError: The file is not valid TOML, or sets a key that a release removed.
+        HomeConfigError: The file is not valid TOML.
     """
     path = home / CONFIG_FILE
     if not path.is_file():
@@ -502,8 +502,6 @@ def config_file(home: Path) -> dict[str, object]:
         raw = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:
         raise HomeConfigError(f'{path} is not valid TOML: {e}') from e
-    if removed := deprecated.removed_keys(path, raw, Scope.HOME):
-        raise HomeConfigError('\n'.join(removed))
     deprecated.apply(path, raw, deprecated.bridges(Scope.HOME))
     return raw
 

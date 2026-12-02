@@ -1,10 +1,10 @@
 {
-  "version": "0.8.0",
+  "version": "0.9.0",
   "heads": {
     "core": "0094",
     "archive/local": "0003",
     "executor/workers": "0003",
-    "optimization": "0016",
+    "optimization": "0019",
     "secrets/local": "0001"
   },
   "triggers": {
