@@ -125,6 +125,62 @@ Before 1.0, a minor release may break these, and the changelog says so:
 
 ## Upgrading to the next release
 
+### Upgrade the server and its workers together
+
+The worker protocol changes from 18 to 19. The machine that runs an evaluation now puts each sample's per-unit results
+into the shared [CAS](/concepts/archive#the-cas) and sends their CID in its report, instead of inline results. The
+server refuses an evaluation report whose per-unit results its CAS lacks.
+
+A server and every remote [`piloop worker`](/guides/workers) must run the same piloop release:
+
+- The server checks the worker's protocol on registration, heartbeats and lease acquisition, and refuses a mismatch with
+  HTTP 426.
+- A 0.8 worker connected to an upgraded server stops its running jobs at its next heartbeat or acquire, keeps any
+  unsent reports in `$PILOOP_HOME/spool/<worker>`, and exits non-zero.
+- An upgraded worker started against a 0.8 server exits non-zero at registration. It takes no lease and leaves its spool
+  untouched.
+- A single-machine install (`piloop serve` with no remote workers) upgrades the server and its built-in `serve` worker
+  together in one `piloop upgrade`.
+
+To upgrade a server and remote workers without interrupting running jobs:
+
+1. Stop remote pools from taking new jobs. For a [provisioned pool](/guides/workers#workers-that-the-server-starts),
+   drain its workers (set `provisioner.min=0` first when `min` is above `0`). For a manual pool, set its slots to `0`:
+
+   ```bash
+   # Provisioned pool
+   piloop limits set executor.pools.<pool>.provisioner.max=0 --reason "upgrade"
+
+   # Manual pool
+   piloop limits set executor.pools.<pool>.agents=0 --reason "upgrade"
+   piloop limits set executor.pools.<pool>.slots.evaluation=0 --reason "upgrade"
+   ```
+
+2. Wait until `piloop worker list` shows zero running agents and evaluations on the remote workers. Provisioned workers
+   exit once their jobs report. Stop manual `piloop worker` processes once they are idle.
+3. Update each provisioned pool's worker image or snapshot in `config.toml` to the new release, upgrade the server with
+   `piloop upgrade`, and install the same release on each manual worker host.
+4. Start the upgraded manual workers, then remove the temporary limits with `piloop limits unset` (unset
+   `provisioner.max` before `provisioner.min`).
+
+How queued work and spooled reports behave across the upgrade:
+
+- **Queued and running evaluations.** Every server restart, including `piloop upgrade`, clears the evaluation queue,
+  cancels queued evaluation leases and revokes running ones. The upgraded daemon queues every needed measurement again.
+- **Queued and running agents.** On `piloop upgrade`, queued agent leases stay queued until an upgraded worker takes
+  them. On `piloop serve`'s own worker, `piloop upgrade` hands running agents over in place. On a remote 0.8 worker,
+  HTTP 426 stops running agents instead of handing them over. Each stopped agent still captures its commits and
+  workspace and tries to report them, or leaves its report in `$PILOOP_HOME/spool/<worker>`.
+- **Spooled reports.** An unsent agent report in `$PILOOP_HOME/spool/<worker>` still applies if the worker upgrades and
+  starts again on the same home and worker identity before its lease expires (`toleration_seconds`, 300 s by default).
+  After expiry, the run ends `worker_lost`, and the server keeps the late report as a stale report. For an evaluation
+  report that a 0.8 worker spooled with inline per-unit results, the upgraded worker can still read and resend it, and
+  the server accepts inline per-unit results until 0.10.0. Because restarting the server clears the evaluation queue, a
+  report spooled before the server restarted is settled as stale and removed from the spool while the upgraded daemon
+  runs the evaluation again.
+- **A plugin.** `Site` gains `cas: Cas`. `Sample.units` holds a `BlobAddress` or `None` for new evaluations, and accepts
+  an inline dict from 0.8 spooled reports until 0.10.0.
+
 ### The best rule judges against the best
 
 The best of a track is the last candidate that the best rule kept, in the order in which the candidates became ready.
