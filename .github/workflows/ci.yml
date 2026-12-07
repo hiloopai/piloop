@@ -259,16 +259,16 @@ jobs:
           retention-days: 7
 
   # macOS minutes are scarce in the private mirror: there it runs nightly, on demand and on release PRs only.
-  # Run each part on a separate runner, as on Linux. The check job waits for all four parts.
+  # Split the suite over four runners on the public upstream. The private mirror uses one runner to limit billed minutes.
   macos:
-    name: test on macos-latest, part ${{ matrix.shard }} of 4
+    name: test on macos-latest${{ strategy.job-total > 1 && format(', part {0} of {1}', matrix.shard, strategy.job-total) || '' }}
     if: github.repository == 'hiloopai/piloop' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-')
     runs-on: macos-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.repository_id == '1416093684' && '[1, 2, 3, 4]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -284,7 +284,7 @@ jobs:
         env:
           # The eval runner (evals/) targets Linux sandboxes and is not in the package, so its tests run on the Linux
           # shards only: they use GNU tar and x86-only codecs.
-          PYTEST_ADDOPTS: --ignore=tests/evals --shard=${{ matrix.shard }}/4
+          PYTEST_ADDOPTS: --ignore=tests/evals ${{ strategy.job-total > 1 && format('--shard={0}/{1}', matrix.shard, strategy.job-total) || '' }}
 
   # Not in `check`: a quarantined test fails here without failing CI. It runs on every push, so its fix shows as a
   # run of passes.
