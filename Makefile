@@ -25,7 +25,7 @@ typecheck:  ## Static type check
 
 .PHONY: test
 test:  ## Run tests in parallel (no coverage)
-	COLUMNS=150 uv run pytest -n $(PYTEST_WORKERS) --durations=10
+	COLUMNS=150 uv run pytest -n $(PYTEST_WORKERS) --durations=10 $(PYTEST_ARGS)
 
 .PHONY: testcov
 testcov:  ## Run tests in parallel with coverage; fails under 100%
